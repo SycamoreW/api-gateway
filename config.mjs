@@ -41,6 +41,15 @@ function getActiveChannelKeys(channel = {}) {
   return allKeys.filter(k => forced.has(k) || !disabled.has(k));
 }
 
+// Optional path appended to base_url for OpenAI-compatible chat requests.
+// Empty (or the default /chat/completions) means "not customised".
+function normalizeEndpointSuffix(value) {
+  const suffix = String(value || '').trim();
+  if (!suffix || /\s/.test(suffix) || /^[a-z][a-z0-9+.-]*:\/\//i.test(suffix)) return '';
+  const normalized = suffix.startsWith('/') ? suffix : `/${suffix}`;
+  return normalized === '/chat/completions' ? '' : normalized;
+}
+
 function normalizeChannelForSave(channel = {}) {
   const keys = getChannelKeys(channel);
   const next = { ...channel };
@@ -62,6 +71,9 @@ function normalizeChannelForSave(channel = {}) {
   else delete next.auto_truncate;
   if (next.key_strategy === 'sticky') next.key_strategy = 'sticky';
   else delete next.key_strategy;
+  const endpointSuffix = next.format === 'anthropic' ? '' : normalizeEndpointSuffix(next.endpoint_suffix);
+  if (endpointSuffix) next.endpoint_suffix = endpointSuffix;
+  else delete next.endpoint_suffix;
   const autoTruncateMarker = String(next.auto_truncate_marker || '').trim();
   if (autoTruncateMarker) next.auto_truncate_marker = autoTruncateMarker;
   else delete next.auto_truncate_marker;
@@ -113,7 +125,8 @@ const HARD_KEY_FAILURE_PATTERNS = [
   { re: /unauthorized|authentication (?:failed|error)/i, reason: 'unauthorized' },
   { re: /permission|forbidden|not allowed/i, reason: 'forbidden' },
   { re: /insufficient|no (?:remaining )?(?:quota|balance|credit)/i, reason: 'insufficient_quota' },
-  { re: /quota (?:exceeded|exhausted)|out of (?:quota|credit)/i, reason: 'quota_exhausted' },
+  { re: /quota (?:exceeded|exhausted)|out of (?:quota|credit)|\bprepaid credit balance (?:is )?exhausted\b/i, reason: 'quota_exhausted' },
+  { re: /used (?:today's|this month's) free-model (?:requests|usage)|used all .*?(?:api calls|requests) for this|hit your (?:plan|spend|monthly|daily) limit|needs credits or your own provider key|promotion_blocked|ERR_FREE_MODEL_LIMIT|ERR_QUOTA_EXCEEDED|ERR_BILLING_THRESHOLD_EXCEEDED/i, reason: 'quota_exhausted' },
   { re: /expired|过期|失效/i, reason: 'expired' },
   { re: /余额不足|额度(?:不足|用尽|耗尽)|欠费/i, reason: 'insufficient_quota_zh' },
   { re: /无效(?:的)?(?:key|密钥|令牌|token)|密钥无效|令牌无效/i, reason: 'invalid_api_key_zh' },
@@ -129,7 +142,7 @@ function classifyUpstreamKeyFailure(status = 0, message = '') {
     return { disable: false, retry: false, reason: 'content_policy_rejected', status: 403 };
   }
   for (const item of HARD_KEY_FAILURE_PATTERNS) {
-    if (item.re.test(text)) return { disable: true, reason: item.reason, status: Number(status) || null };
+    if (item.re.test(text)) return { disable: true, retry: true, reason: item.reason, status: Number(status) || null };
   }
   const code = Number(status) || 0;
   if (code === 409 && /premium_allowance/i.test(text)) {
@@ -208,7 +221,6 @@ function rebuildModelMap() {
       modelMap.set(m, { channelKey: ckey, upstreamModel });
     }
   }
-
 }
 
 function normalizeStringArray(value) {
@@ -269,18 +281,15 @@ function normalizeImportedConfig(input) {
   if (!nextConfig.channels || typeof nextConfig.channels !== 'object' || Array.isArray(nextConfig.channels)) {
     throw new Error('备份文件缺少 channels');
   }
-  if (nextConfig.models && !Array.isArray(nextConfig.models)) {
-    throw new Error('models 必须是数组');
-  }
+  // Keep unknown top-level keys so an export → import round trip is lossless.
   const normalized = {
     ...nextConfig,
     port: Number(nextConfig.port) || config.port || 8300,
     api_key: String(nextConfig.api_key || config.api_key || '').trim(),
+    channels: { ...nextConfig.channels },
     api_keys: Array.isArray(nextConfig.api_keys)
       ? nextConfig.api_keys.map(normalizeClientKeyEntry).filter(Boolean)
       : [],
-    channels: nextConfig.channels,
-    models: Array.isArray(nextConfig.models) ? nextConfig.models : [],
   };
   for (const [key, channel] of Object.entries(normalized.channels || {})) {
     normalized.channels[key] = normalizeChannelForSave(channel);

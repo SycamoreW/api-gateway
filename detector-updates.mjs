@@ -38,7 +38,7 @@ function json(bytes, code) { try { return JSON.parse(bytes.toString('utf8')); } 
 
 function manifestInfo(bytes) {
   const manifest = json(bytes, 'manifest');
-  check(object(manifest) && Object.keys(manifest).length === NAMES.length && NAMES.every(n => Object.hasOwn(manifest, n)), 'manifest');
+  check(object(manifest) && NAMES.every(n => Object.hasOwn(manifest, n)), 'manifest');
   let total = 0;
   for (const name of NAMES) {
     const entry = manifest[name];

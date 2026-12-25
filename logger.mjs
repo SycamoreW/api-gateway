@@ -344,6 +344,14 @@ function extractTokenUsageDetails(data) {
     return { inputTokens: 0, outputTokens: 0, totalTokens: 0, cacheCreationInputTokens: 0, cacheReadInputTokens: 0 };
   }
 
+  const meta = data.usageMetadata ?? data.usage_metadata ?? data.response?.usageMetadata;
+  if (meta && typeof meta === 'object') {
+    const inputTokens = toTokenNumber(meta.promptTokenCount ?? meta.prompt_token_count) + toTokenNumber(meta.toolUsePromptTokenCount ?? meta.tool_use_prompt_token_count);
+    const total = toTokenNumber(meta.totalTokenCount ?? meta.total_token_count);
+    const outputTokens = toTokenNumber(meta.candidatesTokenCount ?? meta.candidates_token_count) + toTokenNumber(meta.thoughtsTokenCount ?? meta.thoughts_token_count) || Math.max(0, total - inputTokens);
+    if (inputTokens || outputTokens) return {inputTokens, outputTokens, totalTokens: total || inputTokens + outputTokens, cacheCreationInputTokens: 0, cacheReadInputTokens: toTokenNumber(meta.cachedContentTokenCount ?? meta.cached_content_token_count)};
+  }
+  if (!data.usage && data.response?.usage) return extractTokenUsageDetails(data.response);
   const usage = data.usage && typeof data.usage === 'object' ? data.usage : {};
   const tokenUsage = data.token_usage && typeof data.token_usage === 'object' ? data.token_usage : {};
   const promptTokenDetails = usage.prompt_tokens_details && typeof usage.prompt_tokens_details === 'object'
@@ -388,6 +396,7 @@ function extractTokenUsageDetails(data) {
 
 function extractOutputContent(data) {
   if (!data || typeof data !== 'object') return '';
+  if (Array.isArray(data.candidates)) return data.candidates.flatMap(c => c?.content?.parts || []).map(p => p?.text || '').join('');
   if (typeof data.output_text === 'string') return data.output_text;
   if (typeof data.content === 'string') return data.content;
   if (Array.isArray(data.content)) {
@@ -408,6 +417,13 @@ function extractOutputContent(data) {
 
 function extractErrorMessage(data) {
   if (!data || typeof data !== 'object') return '';
+  if (Array.isArray(data)) {
+    for (const item of data) {
+      const msg = extractErrorMessage(item);
+      if (msg) return msg;
+    }
+    return '';
+  }
   if (typeof data.error === 'string') return data.error;
   if (data.error && typeof data.error === 'object') {
     return data.error.message || data.error.type || JSON.stringify(data.error);
@@ -416,11 +432,30 @@ function extractErrorMessage(data) {
   return '';
 }
 
-function extractResponseLogDetails(responseData) {
+// Only used when the selected chat provider returns no usage. Never count image data URLs.
+function roughTokens(text) {
+  if (!text) return 0;
+  const clean = text.replace(/data:[^,\s]{1,120};base64,[A-Za-z0-9+/=]+/g, '');
+  const ascii = clean.replace(/[^\x00-\x7f]/g, '').length;
+  return Math.ceil(ascii / 4 + clean.length - ascii);
+}
+function extractResponseLogDetails(responseData, estimateBody) {
+  let outputSize = 0;
+  const parsed = parseResponseDetails(responseData, text => { if (estimateBody) outputSize = roughTokens(text); });
+  if (!estimateBody || parsed.totalTokens || parsed.errorMessage || !responseData.trim()) return parsed;
+  try {
+    const {messages, tools} = JSON.parse(estimateBody);
+    if (!Array.isArray(messages)) return parsed;
+    const inputTokens = roughTokens(JSON.stringify({messages,tools}));
+    return {...parsed, inputTokens, outputTokens: outputSize, totalTokens: inputTokens + outputSize, tokenSource: 'estimated'};
+  } catch { return parsed; }
+}
+function parseResponseDetails(responseData, measure) {
   if (!responseData) return { inputTokens: 0, outputTokens: 0, totalTokens: 0, outputContent: '', errorMessage: '' };
 
   try {
     const data = JSON.parse(responseData);
+    measure(extractOutputContent(data));
     return {
       ...extractTokenUsageDetails(data),
       outputContent: truncateText(extractOutputContent(data)),
@@ -439,8 +474,8 @@ function extractResponseLogDetails(responseData) {
   let errorMessage = '';
   for (const line of responseData.split('\n')) {
     const trimmed = line.trim();
-    if (!trimmed.startsWith('data: ')) continue;
-    const payload = trimmed.slice(6);
+    if (!trimmed.startsWith('data:')) continue;
+    const payload = trimmed.slice(5).trimStart();
     if (!payload || payload === '[DONE]') continue;
     try {
       const data = JSON.parse(payload);
@@ -464,6 +499,7 @@ function extractResponseLogDetails(responseData) {
       // Ignore non-JSON stream lines.
     }
   }
+  measure(outputContent);
   return {
     inputTokens,
     outputTokens,
@@ -572,6 +608,7 @@ function makeUsageBucket() {
 function addUsageRequest(bucket, tokens, options = {}) {
   bucket.count = (bucket.count || 0) + 1;
   bucket.tokens = (bucket.tokens || 0) + tokens;
+  if (options.tokenSource === 'estimated') bucket.estimatedTokens = (bucket.estimatedTokens || 0) + tokens;
   bucket.cacheHitCount = bucket.cacheHitCount || 0;
   bucket.cacheReadInputTokens = bucket.cacheReadInputTokens || 0;
   bucket.cacheCreationInputTokens = bucket.cacheCreationInputTokens || 0;
@@ -805,13 +842,13 @@ function logRequest(model, channel, tokens = 0, success = true, error = null) {
   if (!stats.modelUsage[model]) {
     stats.modelUsage[model] = makeUsageBucket();
   }
-  addUsageRequest(stats.modelUsage[model], tokens, { cacheReadInputTokens, cacheCreationInputTokens });
+  addUsageRequest(stats.modelUsage[model], tokens, { cacheReadInputTokens, cacheCreationInputTokens, tokenSource: options.tokenSource });
 
   // 更新渠道使用统计
   if (!stats.channelUsage[channel]) {
     stats.channelUsage[channel] = makeUsageBucket();
   }
-  addUsageRequest(stats.channelUsage[channel], tokens, { cacheReadInputTokens, cacheCreationInputTokens });
+  addUsageRequest(stats.channelUsage[channel], tokens, { cacheReadInputTokens, cacheCreationInputTokens, tokenSource: options.tokenSource });
 
   // 更新 IP 使用统计
   const clientIp = options.clientIp || 'unknown';
@@ -819,11 +856,11 @@ function logRequest(model, channel, tokens = 0, success = true, error = null) {
   if (!stats.ipUsage[clientIp]) {
     stats.ipUsage[clientIp] = makeUsageBucket();
   }
-  addUsageRequest(stats.ipUsage[clientIp], tokens, { cacheReadInputTokens, cacheCreationInputTokens });
+  addUsageRequest(stats.ipUsage[clientIp], tokens, { cacheReadInputTokens, cacheCreationInputTokens, tokenSource: options.tokenSource });
 
   // 更新每日和每小时统计
-  addUsageToScope(ensureUsageScope(stats.dailyStats, date), model, channel, clientIp, tokens, { cacheReadInputTokens, cacheCreationInputTokens });
-  addUsageToScope(ensureUsageScope(stats.hourlyStats, hour), model, channel, clientIp, tokens, { cacheReadInputTokens, cacheCreationInputTokens });
+  addUsageToScope(ensureUsageScope(stats.dailyStats, date), model, channel, clientIp, tokens, { cacheReadInputTokens, cacheCreationInputTokens, tokenSource: options.tokenSource });
+  addUsageToScope(ensureUsageScope(stats.hourlyStats, hour), model, channel, clientIp, tokens, { cacheReadInputTokens, cacheCreationInputTokens, tokenSource: options.tokenSource });
 
   recordUpstreamKeyUsage(options.upstreamKeyFingerprint, {
     success,
@@ -847,6 +884,7 @@ function logRequest(model, channel, tokens = 0, success = true, error = null) {
     model: model,
     channel: channel,
     tokens: tokens,
+    tokenSource: options.tokenSource,
     success: success,
     error: error,
     clientIp,

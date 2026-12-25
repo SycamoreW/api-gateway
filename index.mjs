@@ -2,6 +2,9 @@ import http from 'node:http';
 import fs from 'node:fs';
 import { serveDetector, detectorSameOrigin } from './gateway-static.mjs';
 import { createDetectorUpdater } from './detector-updates.mjs';
+import { getServerDetector, scoreOutputsOnServer } from './detector-scorer.mjs';
+import { fileURLToPath } from 'node:url';
+const detectorDataDir = fileURLToPath(new URL('./lm-detector-dist/data/', import.meta.url));
 const detectorUpdates = createDetectorUpdater();
 import { config, modelMap, stats, SERVE_UI, UI_FILE } from './state.mjs';
 import {
@@ -22,7 +25,7 @@ backfillHourlyStatsFromRecentLogs();
 backfillUsageCacheFromRecentLogs();
 backfillUpstreamKeyUsageFromRecentLogs();
 
-const server = http.createServer(async (req, res) => {
+async function handleRequest(req, res) {
   const requestId = newRequestId();
   res.setHeader('X-Request-Id', requestId);
   writeGatewayLog('http_request', {
@@ -44,12 +47,13 @@ const server = http.createServer(async (req, res) => {
   }
 
   const url = req.url;
+  const pathname = url.split('?')[0];
 
   // Protected by the same Nginx login boundary as the management UI.
   if (SERVE_UI && await serveDetector(req, res)) return;
 
   // Web UI
-  if (SERVE_UI && (url === '/' || url === '/ui')) {
+  if (SERVE_UI && (pathname === '/' || pathname === '/ui')) {
     res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
     res.end(fs.readFileSync(UI_FILE, 'utf-8'));
     return;
@@ -87,6 +91,35 @@ const server = http.createServer(async (req, res) => {
     }
     if (url === '/api/lm-detector/v1/models' && req.method === 'GET') {
       await handleModels(req, res);
+      return;
+    }
+    if (url === '/api/lm-detector/reference' && req.method === 'GET') {
+      const ref = await getServerDetector(detectorDataDir);
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({ ok: true, models: ref.models }));
+      return;
+    }
+    if (url === '/api/lm-detector/score' && req.method === 'POST') {
+      if (!detectorSameOrigin(req)) {
+        res.writeHead(403, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ error: { message: 'Same-origin JSON request required' } }));
+        return;
+      }
+      const chunks = [];
+      let size = 0;
+      for await (const chunk of req) {
+        size += chunk.length;
+        if (size > 2 * 1024 * 1024) {
+          res.writeHead(413, { 'Content-Type': 'application/json' });
+          res.end(JSON.stringify({ error: { message: 'Request too large' } }));
+          return;
+        }
+        chunks.push(chunk);
+      }
+      const payload = JSON.parse(Buffer.concat(chunks).toString('utf8'));
+      const analysis = await scoreOutputsOnServer(detectorDataDir, payload?.outputs);
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({ ok: true, analysis }));
       return;
     }
     if (url !== '/api/lm-detector/v1/chat/completions' || req.method !== 'POST') {
@@ -167,6 +200,21 @@ const server = http.createServer(async (req, res) => {
     res.writeHead(404, { 'Content-Type': 'application/json' });
     res.end(JSON.stringify({ error: { message: 'Not found' } }));
   }
+}
+
+// A handler that throws (malformed JSON body, unreadable file) must fail that
+// one request instead of taking the whole gateway down as an unhandled rejection.
+const server = http.createServer((req, res) => {
+  handleRequest(req, res).catch((err) => {
+    console.error(`[http] ${req.method} ${req.url} failed:`, err);
+    if (res.headersSent) {
+      res.destroy();
+      return;
+    }
+    const badJson = err instanceof SyntaxError;
+    res.writeHead(badJson ? 400 : 500, { 'Content-Type': 'application/json' });
+    res.end(JSON.stringify({ ok: false, error: { message: badJson ? 'Invalid JSON body' : 'Internal error' } }));
+  });
 });
 
 // 保存统计数据（程序退出时）
@@ -184,7 +232,10 @@ process.on('SIGTERM', async () => {
 });
 
 server.listen(config.port, '127.0.0.1', () => {
-  if (SERVE_UI) detectorUpdates.start();
+  if (SERVE_UI) {
+    detectorUpdates.start();
+    void getServerDetector(detectorDataDir).catch(() => {});
+  }
   console.log(`========================================`);
   console.log(`聚合渠道 (API Gateway) v2.0`);
   console.log(`========================================`);

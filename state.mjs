@@ -38,9 +38,6 @@ if (!stats.clientKeyUsage || typeof stats.clientKeyUsage !== 'object') stats.cli
 const UI_FILE = path.resolve(import.meta.dirname, 'ui.html');
 const SERVE_UI = fs.existsSync(UI_FILE);
 
-const LEGACY_MODEL_ALIASES = new Map([
-]);
-
 const modelMap = new Map();
 
 export function resetStats() {
@@ -68,7 +65,6 @@ export {
   STATS_FILE,
   UI_FILE,
   SERVE_UI,
-  LEGACY_MODEL_ALIASES,
   modelMap,
   stats,
 };

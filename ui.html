@@ -61,7 +61,6 @@
   --shadow: 0 10px 30px rgba(0, 0, 0, .45);
   --shadow-lg: 0 24px 64px rgba(0, 0, 0, .55);
   --overlay: rgba(5, 7, 11, .64);
-  --r-xs: 4px;
   --r-sm: 6px;
   --r-md: 8px;
   --r-lg: 12px;
@@ -148,7 +147,6 @@ svg.ic { width: 16px; height: 16px; flex: none; fill: none; stroke: currentColor
 .spacer { flex: 1 1 auto; }
 .hidden { display: none !important; }
 .show-sm { display: none; }
-.sr-only { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
 
 /* ---------- 3. shell ---------- */
 .shell { display: grid; grid-template-columns: var(--sidebar-w) minmax(0, 1fr); min-height: 100vh; }
@@ -249,9 +247,6 @@ svg.ic { width: 16px; height: 16px; flex: none; fill: none; stroke: currentColor
 .btn.loading { color: transparent !important; pointer-events: none; }
 .btn.loading > :not(.btn-spin) { visibility: hidden; }
 .btn .btn-spin { position: absolute; inset: 0; display: grid; place-items: center; color: var(--btn-fg); }
-.btn-group { display: inline-flex; }
-.btn-group .btn:not(:first-child) { border-top-left-radius: 0; border-bottom-left-radius: 0; margin-left: -1px; }
-.btn-group .btn:not(:last-child) { border-top-right-radius: 0; border-bottom-right-radius: 0; }
 
 .spinner { width: 16px; height: 16px; border-radius: 50%; border: 2px solid currentColor; border-right-color: transparent; animation: spin .7s linear infinite; display: inline-block; flex: none; }
 .spinner.sm { width: 12px; height: 12px; border-width: 1.6px; }
@@ -295,7 +290,6 @@ kbd, .kbd { font-family: var(--mono); font-size: 10.5px; line-height: 16px; padd
 .field-error { font-size: 12px; color: var(--danger); }
 .form-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 14px 16px; }
 .form-grid .span-2 { grid-column: 1 / -1; }
-.form-stack { display: flex; flex-direction: column; gap: 14px; }
 
 .switch { display: inline-flex; align-items: flex-start; gap: 10px; cursor: pointer; user-select: none; min-width: 0; }
 .switch input { position: absolute; opacity: 0; pointer-events: none; }
@@ -415,7 +409,6 @@ kbd, .kbd { font-family: var(--mono); font-size: 10.5px; line-height: 16px; padd
 .toolbar { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; min-width: 0; }
 .toolbar .search { flex: 1 1 220px; max-width: 360px; }
 .toolbar .tb-meta { font-size: 12px; color: var(--text-3); white-space: nowrap; }
-.divider-v { width: 1px; height: 20px; background: var(--border-strong); flex: none; }
 
 .kv { display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: 8px 16px; font-size: 13px; align-items: baseline; }
 .kv dt { color: var(--text-3); font-size: 12.5px; white-space: nowrap; }
@@ -871,7 +864,7 @@ table.table { width: 100%; border-collapse: separate; border-spacing: 0; font-si
 /* ==========================================================================
    00 · base — library bindings, constants, formatting & domain helpers
    ========================================================================== */
-const { h, render, Fragment } = preact;
+const { h, render } = preact;
 const { useState, useEffect, useLayoutEffect, useMemo, useRef, useCallback, useReducer } = preactHooks;
 const html = htm.bind(h);
 
@@ -886,7 +879,6 @@ const num = v => { const n = Number(v); return Number.isFinite(n) ? n : 0; };
 const clamp = (v, lo, hi) => Math.min(hi, Math.max(lo, v));
 const cx = (...parts) => parts.flat().filter(Boolean).join(' ');
 const uniq = list => [...new Set(list)];
-const sleep = ms => new Promise(r => setTimeout(r, ms));
 const hasOwn = (obj, key) => Object.prototype.hasOwnProperty.call(obj || {}, key);
 const isObj = v => Boolean(v) && typeof v === 'object' && !Array.isArray(v);
 
@@ -1031,15 +1023,19 @@ const isEnabled = ch => ch?.enabled !== false;
 
 function formatLabel(format = '') {
   if (format === 'anthropic') return 'Anthropic';
-  if (format === 'unlimited_api_chat') return 'Unlimited';
   if (!format || format === 'openai') return 'OpenAI';
   return format;
 }
 
-function formatEndpoint(format = '') {
+function formatEndpoint(format = '', suffix = '') {
   if (format === 'anthropic') return '/messages';
-  if (format === 'unlimited_api_chat') return '/api/chat';
-  return '/chat/completions';
+  return suffix || '/chat/completions';
+}
+
+// 自定义后缀：补上开头的 /，与后端的规范化保持一致。
+function normalizeSuffix(value = '') {
+  const suffix = String(value || '').trim();
+  return suffix && !suffix.startsWith('/') ? `/${suffix}` : suffix;
 }
 
 function channelPrefixOf(ckey, ch = {}) {
@@ -1053,8 +1049,7 @@ function stripOwnModelPrefix(model = '', prefix = '') {
   if (!own) return value;
   const escaped = escapeRegExp(own);
   return value
-    .replace(new RegExp(`^\\[${escaped}\\]`), '')
-    .replace(new RegExp(`^${escaped}/`, 'i'), '');
+    .replace(new RegExp(`^\\[${escaped}\\]`), '');
 }
 
 function applyModelPrefix(models = [], prefix = '') {
@@ -1129,14 +1124,12 @@ const ICONS = {
   chart: '<line x1="18" y1="20" x2="18" y2="10"/><line x1="12" y1="20" x2="12" y2="4"/><line x1="6" y1="20" x2="6" y2="14"/>',
   settings: '<circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/>',
   plus: '<line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/>',
-  minus: '<line x1="5" y1="12" x2="19" y2="12"/>',
   refresh: '<polyline points="23 4 23 10 17 10"/><polyline points="1 20 1 14 7 14"/><path d="M3.51 9a9 9 0 0 1 14.85-3.36L23 10M1 14l4.64 4.36A9 9 0 0 0 20.49 15"/>',
   restore: '<polyline points="1 4 1 10 7 10"/><path d="M3.51 15a9 9 0 1 0 2.13-9.36L1 10"/>',
   copy: '<rect x="9" y="9" width="13" height="13" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/>',
   check: '<polyline points="20 6 9 17 4 12"/>',
   checkCircle: '<path d="M22 11.08V12a10 10 0 1 1-5.93-9.14"/><polyline points="22 4 12 14.01 9 11.01"/>',
   x: '<line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/>',
-  xCircle: '<circle cx="12" cy="12" r="10"/><line x1="15" y1="9" x2="9" y2="15"/><line x1="9" y1="9" x2="15" y2="15"/>',
   alert: '<circle cx="12" cy="12" r="10"/><line x1="12" y1="8" x2="12" y2="12"/><line x1="12" y1="16" x2="12.01" y2="16"/>',
   alertTri: '<path d="M10.29 3.86 1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0z"/><line x1="12" y1="9" x2="12" y2="13"/><line x1="12" y1="17" x2="12.01" y2="17"/>',
   info: '<circle cx="12" cy="12" r="10"/><line x1="12" y1="16" x2="12" y2="12"/><line x1="12" y1="8" x2="12.01" y2="8"/>',
@@ -1159,7 +1152,6 @@ const ICONS = {
   cpu: '<rect x="4" y="4" width="16" height="16" rx="2"/><rect x="9" y="9" width="6" height="6"/><line x1="9" y1="1" x2="9" y2="4"/><line x1="15" y1="1" x2="15" y2="4"/><line x1="9" y1="20" x2="9" y2="23"/><line x1="15" y1="20" x2="15" y2="23"/><line x1="20" y1="9" x2="23" y2="9"/><line x1="20" y1="14" x2="23" y2="14"/><line x1="1" y1="9" x2="4" y2="9"/><line x1="1" y1="14" x2="4" y2="14"/>',
   globe: '<circle cx="12" cy="12" r="10"/><line x1="2" y1="12" x2="22" y2="12"/><path d="M12 2a15.3 15.3 0 0 1 4 10 15.3 15.3 0 0 1-4 10 15.3 15.3 0 0 1-4-10 15.3 15.3 0 0 1 4-10z"/>',
   clock: '<circle cx="12" cy="12" r="10"/><polyline points="12 6 12 12 16 14"/>',
-  box: '<path d="M21 16V8a2 2 0 0 0-1-1.73l-7-4a2 2 0 0 0-2 0l-7 4A2 2 0 0 0 3 8v8a2 2 0 0 0 1 1.73l7 4a2 2 0 0 0 2 0l7-4A2 2 0 0 0 21 16z"/><polyline points="3.27 6.96 12 12.01 20.73 6.96"/><line x1="12" y1="22.08" x2="12" y2="12"/>',
   inbox: '<polyline points="22 12 16 12 14 15 10 15 8 12 2 12"/><path d="M5.45 5.11 2 12v6a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2v-6l-3.45-6.89A2 2 0 0 0 16.76 4H7.24a2 2 0 0 0-1.79 1.11z"/>',
   chevL: '<polyline points="15 18 9 12 15 6"/>',
   chevR: '<polyline points="9 18 15 12 9 6"/>',
@@ -1174,21 +1166,11 @@ const ICONS = {
   send: '<line x1="22" y1="2" x2="11" y2="13"/><polygon points="22 2 15 22 11 13 2 9 22 2"/>',
   more: '<circle cx="12" cy="12" r="1"/><circle cx="19" cy="12" r="1"/><circle cx="5" cy="12" r="1"/>',
   menu: '<line x1="3" y1="12" x2="21" y2="12"/><line x1="3" y1="6" x2="21" y2="6"/><line x1="3" y1="18" x2="21" y2="18"/>',
-  play: '<polygon points="6 3 20 12 6 21 6 3"/>',
-  pause: '<rect x="6" y="4" width="4" height="16"/><rect x="14" y="4" width="4" height="16"/>',
   stop: '<rect x="5" y="5" width="14" height="14" rx="2"/>',
   filter: '<polygon points="22 3 2 3 10 12.46 10 19 14 21 14 12.46 22 3"/>',
   code: '<polyline points="16 18 22 12 16 6"/><polyline points="8 6 2 12 8 18"/>',
-  terminal: '<polyline points="4 17 10 11 4 5"/><line x1="12" y1="19" x2="20" y2="19"/>',
   file: '<path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/><line x1="16" y1="13" x2="8" y2="13"/><line x1="16" y1="17" x2="8" y2="17"/>',
-  trendUp: '<polyline points="23 6 13.5 15.5 8.5 10.5 1 18"/><polyline points="17 6 23 6 23 12"/>',
-  trendDown: '<polyline points="23 18 13.5 8.5 8.5 13.5 1 6"/><polyline points="17 18 23 18 23 12"/>',
-  lock: '<rect x="3" y="11" width="18" height="11" rx="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/>',
   user: '<path d="M20 21v-2a4 4 0 0 0-4-4H8a4 4 0 0 0-4 4v2"/><circle cx="12" cy="7" r="4"/>',
-  users: '<path d="M17 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M23 21v-2a4 4 0 0 0-3-3.87"/><path d="M16 3.13a4 4 0 0 1 0 7.75"/>',
-  tag: '<path d="M20.59 13.41l-7.17 7.17a2 2 0 0 1-2.83 0L2 12V2h10l8.59 8.59a2 2 0 0 1 0 2.82z"/><line x1="7" y1="7" x2="7.01" y2="7"/>',
-  hash: '<line x1="4" y1="9" x2="20" y2="9"/><line x1="4" y1="15" x2="20" y2="15"/><line x1="10" y1="3" x2="8" y2="21"/><line x1="16" y1="3" x2="14" y2="21"/>',
-  grid: '<rect x="3" y="3" width="7" height="7" rx="1"/><rect x="14" y="3" width="7" height="7" rx="1"/><rect x="14" y="14" width="7" height="7" rx="1"/><rect x="3" y="14" width="7" height="7" rx="1"/>',
   sliders: '<line x1="4" y1="21" x2="4" y2="14"/><line x1="4" y1="10" x2="4" y2="3"/><line x1="12" y1="21" x2="12" y2="12"/><line x1="12" y1="8" x2="12" y2="3"/><line x1="20" y1="21" x2="20" y2="16"/><line x1="20" y1="12" x2="20" y2="3"/><line x1="1" y1="14" x2="7" y2="14"/><line x1="9" y1="8" x2="15" y2="8"/><line x1="17" y1="16" x2="23" y2="16"/>',
   scissors: '<circle cx="6" cy="6" r="3"/><circle cx="6" cy="18" r="3"/><line x1="20" y1="4" x2="8.12" y2="15.88"/><line x1="14.47" y1="14.48" x2="20" y2="20"/><line x1="8.12" y1="8.12" x2="12" y2="12"/>',
   brain: '<path d="M12 5a3 3 0 1 0-5.997.125 4 4 0 0 0-2.526 5.77 4 4 0 0 0 .556 6.588A4 4 0 1 0 12 18Z"/><path d="M12 5a3 3 0 1 1 5.997.125 4 4 0 0 1 2.526 5.77 4 4 0 0 1-.556 6.588A4 4 0 1 1 12 18Z"/><path d="M12 5v13"/>',
@@ -1467,17 +1449,6 @@ function useElementWidth(ref) {
     return () => ro.disconnect();
   }, []);
   return width;
-}
-
-function useMediaQuery(query) {
-  const [match, setMatch] = useState(() => matchMedia(query).matches);
-  useEffect(() => {
-    const mq = matchMedia(query);
-    const on = () => setMatch(mq.matches);
-    mq.addEventListener?.('change', on);
-    return () => mq.removeEventListener?.('change', on);
-  }, [query]);
-  return match;
 }
 
 // 每 30 秒走一次的时钟，让「x 分钟前」之类的相对时间自动更新。
@@ -2629,6 +2600,7 @@ function channelAgg(ch = {}, stats) {
     models: Array.isArray(ch.models) ? ch.models.length : 0,
     requests: num(usage.count),
     tokens: num(usage.tokens),
+    estimatedTokens: num(usage.estimatedTokens),
     errors: num(err.errors),
     errRequests: num(err.requests),
     lastUsedAt: err.lastUsedAt || '',
@@ -2788,7 +2760,7 @@ function DashboardPage() {
         <${Stat} icon="shield" label="调用 Key" value=${fmtNum(clientKeys.length)} sub="含管理 Key" onClick=${() => navigate('clientkeys')} />
         <${Stat} icon="send" label="总请求" value=${fmtCompact(g.requests)} loading=${loading}
           sub=${win?.latest ? html`最后请求 <${LiveTime} ts=${win.latest} />` : '暂无请求'} />
-        <${Stat} icon="database" label="总 Token" value=${fmtCompact(g.tokens)} loading=${loading} sub="全部时间累计" />
+        <${Stat} icon="database" label="总 Token" value=${fmtCompact(g.tokens)} loading=${loading} sub=${Object.values(stats?.channelUsage || {}).some(x => x.estimatedTokens) ? '全部时间累计 · 含估算' : '全部时间累计'} />
       </div>
 
       <div class="grid main-side">
@@ -2972,7 +2944,7 @@ function ChannelCard({ ckey, ch, stats }) {
       <div class="ch-metrics">
         <div class="ch-metric"><div class="m-label">模型</div><div class="m-value">${fmtNum(agg.models)}</div></div>
         <div class="ch-metric"><div class="m-label">请求</div><div class="m-value">${fmtCompact(agg.requests)}</div></div>
-        <div class="ch-metric"><div class="m-label">Token</div><div class="m-value">${fmtCompact(agg.tokens)}</div></div>
+        <div class="ch-metric"><div class="m-label">${agg.estimatedTokens ? 'Token（含估算）' : 'Token'}</div><div class="m-value">${fmtCompact(agg.tokens)}</div></div>
         <div class="ch-metric" title=${agg.errRequests ? `${fmtNum(agg.errors)} / ${fmtNum(agg.errRequests)} 次失败（按调用 Key 统计）` : ''}>
           <div class="m-label">错误率</div>
           <div class=${cx('m-value', agg.errRequests && agg.errors / agg.errRequests > 0.1 && 'danger-text')}>${fmtPct(agg.errors, agg.errRequests)}</div>
@@ -3134,7 +3106,7 @@ function ChannelDetailPage({ ckey }) {
             <dl class="kv">
               <dt>渠道 key</dt><dd><span class="mono">${ckey}</span> <${CopyButton} text=${ckey} what="渠道 key" /></dd>
               <dt>模型前缀</dt><dd>${prefix ? html`<span class="mono">[${prefix}]</span>` : html`<span class="faint">（无前缀）</span>`}</dd>
-              <dt>接口格式</dt><dd>${formatLabel(ch.format)} <span class="faint mono small">${formatEndpoint(ch.format)}</span></dd>
+              <dt>接口格式</dt><dd>${formatLabel(ch.format)} <span class="faint mono small">${formatEndpoint(ch.format, ch.endpoint_suffix)}</span></dd>
               ${ch.website ? html`<dt>官网</dt><dd>${isHttpUrl(ch.website) ? html`<a href=${safeHref(ch.website)} target="_blank" rel="noopener">${ch.website} ↗</a>` : ch.website}</dd>` : null}
             </dl>
           </div>
@@ -3161,7 +3133,7 @@ function ChannelDetailPage({ ckey }) {
             sub=${totals?.errors ? html`<span class="danger-text">${fmtCompact(totals.errors)} 次错误</span>` : '按上游 Key 累计'} />
           <${Stat} inset label="输入 Token" value=${fmtCompact(inTok)} loading=${!totals && dash.loading} />
           <${Stat} inset label="输出 Token" value=${fmtCompact(outTok)} loading=${!totals && dash.loading} />
-          <${Stat} inset label="总 Token" value=${fmtCompact(totals ? inTok + outTok : agg.tokens)} />
+          <${Stat} inset label=${agg.estimatedTokens ? '总 Token（含估算）' : '总 Token'} value=${fmtCompact(agg.tokens || inTok + outTok)} />
         </div>
       <//>
 
@@ -3558,7 +3530,8 @@ function ModelsPanel({ ckey, ch }) {
 const FORMAT_OPTIONS = [
   { value: '', label: 'OpenAI 兼容', path: '/chat/completions' },
   { value: 'anthropic', label: 'Anthropic', path: '/messages' },
-  { value: 'unlimited_api_chat', label: 'Unlimited API', path: '/api/chat' },
+  // 仅是编辑器里的选项：保存为 OpenAI 兼容格式 + endpoint_suffix。
+  { value: 'custom', label: '自定义后缀', path: '自定义请求路径' },
 ];
 const EFFORT_OPTIONS = ['', 'low', 'medium', 'high', 'xhigh', 'max'];
 const DISPLAY_OPTIONS = ['', 'omitted', 'summarized'];
@@ -3618,7 +3591,7 @@ function ChannelEditor({ editKey = '', close, requestClose, setGuard }) {
   const channels = appStore.get().channels;
   const orig = isNew ? {} : (channels[editKey] || {});
   const origPrefix = isNew ? '' : channelPrefixOf(editKey, orig);
-  const knownFormat = FORMAT_OPTIONS.some(o => o.value === (orig.format === 'openai' ? '' : orig.format || ''));
+  const knownFormat = !orig.format || orig.format === 'openai' || orig.format === 'anthropic';
 
   const initial = useMemo(() => ({
     name: orig.name || '',
@@ -3626,7 +3599,8 @@ function ChannelEditor({ editKey = '', close, requestClose, setGuard }) {
     url: orig.base_url || '',
     website: orig.website || '',
     enabled: isEnabled(orig),
-    format: orig.format === 'openai' ? '' : (orig.format || ''),
+    format: orig.endpoint_suffix && orig.format !== 'anthropic' ? 'custom' : orig.format === 'openai' ? '' : (orig.format || ''),
+    suffix: orig.endpoint_suffix || '',
     anthropicVersion: orig.anthropic_version || '2023-06-01',
     thinking: orig.anthropic_thinking_type || 'off',
     budget: String(orig.anthropic_thinking_budget_tokens || 32000),
@@ -3638,7 +3612,7 @@ function ChannelEditor({ editKey = '', close, requestClose, setGuard }) {
     marker: orig.auto_truncate_marker || DEFAULT_TRUNCATE_MARKER,
     truncPrompt: orig.auto_truncate_prompt || '',
     keyStrategy: orig.key_strategy === 'sticky' ? 'sticky' : 'round_robin',
-    keysText: '',
+    keysText: isNew ? '' : channelKeysOf(orig).join('\n'),
     models: Array.isArray(orig.models) ? [...orig.models] : [],
   }), []);
 
@@ -3668,7 +3642,12 @@ function ChannelEditor({ editKey = '', close, requestClose, setGuard }) {
   const newKeys = parseKeyList(f.keysText);
   const origKeys = channelKeysOf(orig);
   const origKeyStats = channelKeyStats(orig);
-  const endpoint = f.url.trim() ? `${f.url.trim().replace(/\/+$/, '')}${formatEndpoint(f.format)}` : '';
+  const origKeySet = new Set(origKeys);
+  const addedKeys = isNew ? [] : newKeys.filter(k => !origKeySet.has(k));
+  const removedKeys = isNew ? [] : origKeys.filter(k => !newKeys.includes(k));
+  const keysChanged = !isNew && newKeys.join('\n') !== origKeys.join('\n');
+  const customSuffix = f.format === 'custom' ? normalizeSuffix(f.suffix) : '';
+  const endpoint = f.url.trim() ? `${f.url.trim().replace(/\/+$/, '')}${formatEndpoint(f.format, customSuffix)}` : '';
 
   const validate = () => {
     const e = {};
@@ -3678,19 +3657,24 @@ function ChannelEditor({ editKey = '', close, requestClose, setGuard }) {
     if (!f.url.trim()) e.url = '请填写 API 地址';
     else if (!isHttpUrl(f.url)) e.url = 'API 地址需以 http:// 或 https:// 开头';
     if (f.website.trim() && !/^https?:\/\//i.test(f.website.trim())) e.website = '官网地址需以 http:// 或 https:// 开头';
-    if (isNew && !newKeys.length) e.keysText = '新渠道至少需要一个上游 Key';
+    if (!newKeys.length) e.keysText = isNew ? '新渠道至少需要一个上游 Key' : '至少保留一个上游 Key';
     if (!finalModels.length) e.models = '至少需要一个模型';
     if (f.format === 'anthropic' && f.thinking === 'enabled' && !(Number(f.budget) > 0)) e.budget = '请填写正整数';
+    if (f.format === 'custom') {
+      if (!customSuffix) e.suffix = '请填写自定义后缀';
+      else if (/\s/.test(customSuffix) || /:\/\//.test(customSuffix)) e.suffix = '只填路径部分，例如 /api/chat，不能包含空格或完整网址';
+    }
     return e;
   };
 
   const doProbe = async () => {
     const url = f.url.trim();
-    const key = isNew ? newKeys[0] : (activeKeysOf(orig)[0] || origKeys[0]);
+    const active = new Set(activeKeysOf(orig));
+    const key = newKeys.find(k => active.has(k) || !origKeySet.has(k)) || newKeys[0];
     if (!url || !key) { setProbe({ loading: false, models: probe.models, error: '请先填写 API 地址和至少一个 Key' }); return; }
     setProbe(p => ({ ...p, loading: true, error: '' }));
     try {
-      const d = await api.post('/api/probe-models', { base_url: url, key, format: f.format, channelKey: isNew ? '' : editKey });
+      const d = await api.post('/api/probe-models', { base_url: url, key, format: f.format === 'custom' ? '' : f.format, channelKey: isNew ? '' : editKey });
       const list = uniq((d.models || []).map(String));
       setProbe({ loading: false, models: list, error: list.length ? '' : '上游没有返回任何模型' });
     } catch (err) {
@@ -3726,11 +3710,13 @@ function ChannelEditor({ editKey = '', close, requestClose, setGuard }) {
         await loadConfig();
         const fresh = appStore.get().channels[editKey];
         if (!fresh) throw new ApiError('原渠道已不存在，可能已被删除或重命名');
-        keys = channelKeysOf(fresh);
+        const freshKeys = channelKeysOf(fresh);
+        // 改过 Key 就以文本框为准，同时保留打开编辑器之后别处新导入的 Key。
+        keys = keysChanged ? uniq([...newKeys, ...freshKeys.filter(k => !origKeySet.has(k))]) : freshKeys;
       }
-      const fmt = f.format;
+      const fmt = f.format === 'custom' ? '' : f.format;
       const origFormat = orig.format || '';
-      // 后端在 format 为空时会沿用旧值，因此从 Anthropic / Unlimited 切回 OpenAI 时需显式传 openai
+      // 后端在 format 为空时会沿用旧值，因此从 Anthropic 切回 OpenAI 时需显式传 openai
       const formatField = fmt || (origFormat && origFormat !== 'openai' ? 'openai' : '');
       const payload = {
         channelKey: finalKey,
@@ -3746,6 +3732,7 @@ function ChannelEditor({ editKey = '', close, requestClose, setGuard }) {
         auto_truncate_marker: f.marker.trim() || DEFAULT_TRUNCATE_MARKER,
         auto_truncate_prompt: f.truncPrompt || '',
         key_strategy: f.keyStrategy,
+        endpoint_suffix: customSuffix,
         ...(formatField ? { format: formatField } : {}),
         ...(fmt === 'anthropic' ? { anthropic_version: f.anthropicVersion.trim() || '2023-06-01' } : {}),
         prompt_cache_enabled: f.cache,
@@ -3816,7 +3803,7 @@ function ChannelEditor({ editKey = '', close, requestClose, setGuard }) {
         <div class="format-options">
           ${formatOptions.map(o => html`
             <button type="button" key=${o.value} class=${cx('format-opt', f.format === o.value && 'active')} onClick=${() => set('format', o.value)}>
-              <b>${o.label}</b><span>${o.path}</span>
+              <b>${o.label}</b><span>${o.value === 'custom' && customSuffix ? customSuffix : o.path}</span>
             </button>`)}
         </div>
         ${f.format === 'anthropic' ? html`
@@ -3847,18 +3834,24 @@ function ChannelEditor({ editKey = '', close, requestClose, setGuard }) {
                 <//>` : null}
             </div>
           </div>` : null}
+        ${f.format === 'custom' ? html`
+          <div class="sub-panel">
+            <${Field} label="请求后缀" required error=${errors.suffix} hint="接在 API 地址后面，替代默认的 /chat/completions；请求体和鉴权仍按 OpenAI 兼容格式发送。">
+              <input class=${cx('input mono', errors.suffix && 'invalid')} value=${f.suffix} placeholder="/api/chat" onInput=${e => set('suffix', e.currentTarget.value)} />
+            <//>
+          </div>` : null}
       </div>
 
       <div class="section">
         <div class="section-title"><${Icon} name="key" />上游 Key
-          ${isNew ? html`<span class="section-note">已识别 ${newKeys.length} 个</span>` : html`<span class="section-note">${origKeyStats.enabled} 可用 / ${origKeyStats.total} 个</span>`}
+          ${isNew ? html`<span class="section-note">已识别 ${newKeys.length} 个</span>` : html`<span class="section-note">${keysChanged ? `保存后新增 ${addedKeys.length} 个、移除 ${removedKeys.length} 个` : `${origKeyStats.enabled} 可用 / ${origKeyStats.total} 个`}</span>`}
         </div>
-        ${isNew ? html`
-          <${Field} error=${errors.keysText} hint="每行一个，也可用逗号分隔，自动去重。保存后可在「Key 管理」里继续导入、测试、禁用。">
-            <textarea class=${cx('textarea mono', errors.keysText && 'invalid')} rows="4" value=${f.keysText} placeholder=${'sk-xxxx\nsk-yyyy'}
-              onInput=${e => set('keysText', e.currentTarget.value)}></textarea>
-          <//>` : html`
-          <div class="notice"><${Icon} name="info" /><div>当前共 <b>${origKeys.length}</b> 个 Key。Key 的导入、测试、禁用与删除请在渠道详情的「Key 管理」中操作，这里保存不会改动 Key。</div></div>`}
+        <${Field} error=${errors.keysText} hint=${isNew
+          ? '每行一个，也可用逗号分隔，自动去重。保存后可在「Key 管理」里继续导入、测试、禁用。'
+          : '每行一个，可直接修改、增删，自动去重。测试、禁用仍在渠道详情的「Key 管理」中操作。'}>
+          <textarea class=${cx('textarea mono', errors.keysText && 'invalid')} rows=${isNew ? 4 : Math.min(10, Math.max(4, newKeys.length + 1))} value=${f.keysText}
+            placeholder=${'sk-xxxx\nsk-yyyy'} spellcheck="false" autocomplete="off" onInput=${e => set('keysText', e.currentTarget.value)}></textarea>
+        <//>
       </div>
 
       <div class="section">
@@ -4547,7 +4540,7 @@ function LogsPage() {
                       </div>
                     </td>
                     <td data-label="渠道" class="c-channel ellipsis" style="max-width:150px" title=${logChannel(e)}>${channelDisplayName(logChannel(e)) || '—'}</td>
-                    <td class="c-tokens num" data-label="Token 入 / 出">${inTok ? fmtCompact(inTok) : '—'} <span class="faint">/</span> ${outTok ? fmtCompact(outTok) : '—'}</td>
+                    <td class="c-tokens num" data-label="Token 入 / 出">${e.tokenSource === 'estimated' ? '估算 ' : ''}${inTok ? fmtCompact(inTok) : '—'} <span class="faint">/</span> ${outTok ? fmtCompact(outTok) : '—'}</td>
                     <td class="c-dur num" data-label="耗时">${e.durationMs != null ? fmtDuration(e.durationMs) : '—'}</td>
                     <td class="c-status" data-label="状态"><${Badge} tone=${cls === 'err' ? 'danger' : cls === 'warn' ? 'warn' : 'success'}>${logStatusLabel(e)}<//></td>
                     <td class="c-sum full" data-label="摘要"><div class="ellipsis small faint" style="max-width:340px" title=${summary}>${summary || '—'}</div></td>
@@ -5089,6 +5082,7 @@ function DetectorResults({ result }) {
 function DetectorPage() {
   const [models, setModels] = useState([]);
   const [savedModel, setSavedModel] = usePref('detector.model', '');
+  const [parallel, setParallel] = usePref('detector.parallel', true);
   const [loading, setLoading] = useState(true);
   const [catalogError, setCatalogError] = useState('');
   const [update, setUpdate] = useState(null);
@@ -5097,6 +5091,9 @@ function DetectorPage() {
   const [run, setRun] = useState({ phase: 'idle', message: '选择模型后开始检测', samples: [] });
   const [result, setResult] = useState(null);
   const engine = useRef(null);
+  const batch = useRef(null);
+  const engineVersion = useRef('');
+  const engineProgress = useRef(() => {});
   const controller = useRef(null);
   const generation = useRef(0);
   const alive = useRef(true);
@@ -5125,41 +5122,70 @@ function DetectorPage() {
   useEffect(() => {
     alive.current = true;
     loadModels(); loadUpdate();
-    return () => { alive.current = false; generation.current++; controller.current?.abort(); engine.current?.dispose(); engine.current = null; };
+    return () => { alive.current = false; generation.current++; controller.current?.abort(); engine.current?.dispose(); engine.current = null; engineVersion.current = ''; engineProgress.current = () => {}; };
   }, []);
   useInterval(loadUpdate, update?.running || syncing ? 2000 : 30000);
   const reset = () => {
-    generation.current++; controller.current?.abort(); engine.current?.dispose(); engine.current = null; busyRef.current = false;
+    generation.current++; controller.current?.abort(); engine.current?.abort(); busyRef.current = false;
+    batch.current = null;
     setResult(null); setRun({ phase: 'idle', message: '选择模型后开始检测', samples: [] });
   };
   const stop = () => {
-    generation.current++; controller.current?.abort(); engine.current?.dispose(); engine.current = null; busyRef.current = false;
-    setRun(s => ({ ...s, phase: 'cancelled', message: '检测已停止，已发出的请求可能仍会计费。' }));
+    generation.current++; controller.current?.abort(); engine.current?.abort(); busyRef.current = false;
+    if (batch.current) batch.current.samples = batch.current.samples.map(x =>
+      ['pending', 'requesting', 'streaming'].includes(x.state) ? { ...x, state: 'stopped', status: '已取消' } : x);
+    setRun(s => ({ ...s, samples: batch.current?.samples || [], phase: 'cancelled', message: '检测已停止，已发出的请求可能仍会计费。' }));
   };
-  const start = async () => {
+  const start = async (index = null) => {
     if (!model || busyRef.current) return;
+    const retry = index === null ? null : { ...batch.current, index };
+    if (retry && retry.model !== model) return;
+    if (!retry) batch.current = null;
     busyRef.current = true;
     const token = ++generation.current;
     const current = () => alive.current && generation.current === token;
-    setResult(null); setRun({ phase: 'loading', message: '正在准备检测引擎和指纹库…', samples: [] });
-    try {
-      const module = await import('/lm-detector/native/engine.js');
+    const curVer = update?.version || '';
+    const needInit = !engine.current || (curVer && engineVersion.current && engineVersion.current !== curVer);
+    if (needInit && engine.current) { engine.current.dispose(); engine.current = null; engineVersion.current = ''; }
+    const fileProgress = {};
+    engineProgress.current = progress => {
       if (!current()) return;
+      const samples = progress.progress?.challenges || progress.samples;
+      if (progress.challenges) batch.current = { model, challenges: progress.challenges, samples };
+      else if (samples?.length && batch.current) batch.current.samples = samples;
+      let loadMsg = '正在连接服务端指纹库…';
+      if (progress.phase === 'loading' && progress.file && progress.file !== 'reference' && progress.total > 0) {
+        fileProgress[progress.file] = { loaded: progress.loaded || 0, total: progress.total };
+        let sumLoaded = 0, sumTotal = 0;
+        for (const v of Object.values(fileProgress)) { sumLoaded += v.loaded; sumTotal += v.total; }
+        const pct = sumTotal > 0 ? Math.min(100, Math.floor((sumLoaded * 100) / sumTotal)) : 0;
+        const mbLoaded = (sumLoaded / 1048576).toFixed(1), mbTotal = (sumTotal / 1048576).toFixed(1);
+        loadMsg = `正在加载指纹库… ${pct}% (${mbLoaded} / ${mbTotal} MB)`;
+      }
+      const messages = { loading: loadMsg, ready: '指纹库已就绪', sampling: progress.progress?.message || '正在采样…', scoring: '正在分析指纹…' };
+      if (messages[progress.phase] || samples) setRun(s => ({
+        ...s, phase: progress.phase === 'ready' ? 'loading' : progress.phase === 'complete' ? 'scoring' : progress.phase,
+        message: messages[progress.phase] || s.message,
+        samples: samples?.length ? samples : s.samples
+      }));
+    };
+    setResult(null); setRun({ phase: 'loading', message: retry ? `正在重新请求样本 ${index + 1}…` : '正在准备检测…', samples: retry?.samples || [] });
+    let initializing = false;
+    try {
       const abort = new AbortController();
       controller.current = abort;
-      const detector = await module.createDetector({ signal: abort.signal, onProgress: progress => {
+      let detector = engine.current;
+      if (!detector) {
+        initializing = true;
+        const module = await import('/lm-detector/native/engine.js?v=retry1');
         if (!current()) return;
-        const samples = progress.progress?.challenges || progress.samples;
-        const messages = { loading: '正在加载指纹库…', ready: '指纹库已就绪', sampling: progress.progress?.message || '正在采样…', scoring: '正在分析指纹…' };
-        if (messages[progress.phase] || samples) setRun(s => ({
-          ...s, phase: progress.phase === 'ready' ? 'loading' : progress.phase === 'complete' ? 'scoring' : progress.phase,
-          message: messages[progress.phase] || s.message,
-          samples: samples ? samples.map(x => ({ status: x.status, characters: x.text?.length || 0 })) : s.samples
-        }));
-      } });
-      if (!current()) { detector.dispose(); return; }
-      engine.current = detector;
-      const report = await detector.run({ model, parallel: true, signal: abort.signal });
+        detector = await module.createDetector({ signal: abort.signal, onProgress: p => engineProgress.current(p) });
+        initializing = false;
+        if (!current()) { detector.dispose(); return; }
+        engine.current = detector;
+        engineVersion.current = curVer;
+      }
+      const report = await detector.run({ model, retry, parallel: parallel !== false, signal: abort.signal });
       if (current()) {
         const analysis = report.analysis;
         setResult({
@@ -5168,12 +5194,13 @@ function DetectorPage() {
           candidates: analysis.results.map(c => ({ id: c.model, model: c.display_name || c.model,
             family: c.family_name, probability: c.probability, score: c.score }))
         });
-        setRun(s => ({ ...s, phase: 'done', message: '检测完成' }));
+        setRun(s => ({ ...s, phase: 'done', message: retry && report.samples[index].state === 'rejected' ? `样本 ${index + 1} 未采用，已按其余有效样本重新评分` : '检测完成' }));
       }
     } catch (e) {
+      if (initializing) { engine.current?.dispose(); engine.current = null; engineVersion.current = ''; }
       if (current()) setRun(s => ({ ...s, phase: 'error', message: '检测未完成，请检查样本状态、网关日志或指纹同步状态后重试。' }));
     } finally {
-      if (current()) { engine.current?.dispose(); engine.current = null; busyRef.current = false; }
+      if (current()) { busyRef.current = false; }
     }
   };
   const sync = async () => {
@@ -5200,11 +5227,18 @@ function DetectorPage() {
                 <${Button} icon="refresh" iconOnly title="刷新模型列表" disabled=${busy || loading} onClick=${() => { reset(); return loadModels(); }} />
               </div>
             <//>
+            <${Field} label="采样并发" htmlFor="detector-parallel" hint=${parallel !== false ? '同时发起 3 个样本请求，速度更快。' : '逐个串行发送 3 个样本，避免触发上游并发限流或 503。'}>
+              <select id="detector-parallel" class="select" value=${parallel !== false ? 'parallel' : 'serial'} disabled=${busy}
+                onChange=${e => setParallel(e.currentTarget.value === 'parallel')}>
+                <option value="parallel">并发采样（3 并发，更快）</option>
+                <option value="serial">串行采样（1 并发，防限流/503）</option>
+              </select>
+            <//>
             ${catalogError ? html`<div class="danger-text small" role="alert">${catalogError}</div>` : null}
             ${!loading && !catalogError && !models.length ? html`<div class="notice warn">网关没有可用模型，请先在渠道中配置模型。</div>` : null}
-            <div class="notice"><${Icon} name="info" /><div>点击开始后并发发送 3 次采样请求，使用现有网关路由并计入用量。结果反映与指纹库的相似程度，不是模型身份的确定证明。</div></div>
+            <div class="notice"><${Icon} name="info" /><div>开始检测发送 3 次请求，单独重新请求只发送 1 次，使用现有网关路由并计入用量。结果反映与指纹库的相似程度，不是模型身份的确定证明。</div></div>
             <div class="row wrap">
-              <${Button} variant="primary" icon="search" disabled=${busy || loading || !model} onClick=${start}>${result || run.phase === 'error' || run.phase === 'cancelled' ? '重新检测' : '开始检测'}<//>
+              <${Button} variant="primary" icon="search" disabled=${busy || loading || !model} onClick=${() => start()}>${result || run.phase === 'error' || run.phase === 'cancelled' ? '重新检测' : '开始检测'}<//>
               ${busy ? html`<${Button} icon="stop" variant="danger" onClick=${stop}>停止<//>` : null}
               <span class="small muted" role="status" style="overflow-wrap:anywhere">${run.message}</span>
             </div>
@@ -5223,9 +5257,11 @@ function DetectorPage() {
           </div>
         <//>
       </div>
-      <${Card} title="采样进度" icon="activity" sub="三个挑战并发采样 · 切换模型清空本次结果" flush>
-        <div class="table-wrap"><table class="table"><thead><tr><th>挑战</th><th>状态</th><th class="num">已接收字符</th></tr></thead><tbody>
-          ${[0, 1, 2].map(i => { const sample = samples[i]; return html`<tr key=${i}><td>样本 ${i + 1}</td><td style="overflow-wrap:anywhere">${sample?.status || '等待采样'}</td><td class="num">${fmtNum(sample?.characters || 0)}</td></tr>`; })}
+      <${Card} title="采样进度" icon="activity" sub="重新请求只替换该样本并自动重新评分 · 切换模型清空本次结果" flush>
+        <div class="table-wrap"><table class="table"><thead><tr><th>挑战</th><th>状态</th><th class="num">已接收字符</th><th class="num">操作</th></tr></thead><tbody>
+          ${[0, 1, 2].map(i => { const sample = samples[i]; return html`<tr key=${i}><td>样本 ${i + 1}</td><td style="overflow-wrap:anywhere">${sample?.status || '等待采样'}</td><td class="num">${fmtNum(sample?.text?.length || 0)}</td>
+            <td class="num"><${Button} size="sm" icon="refresh" disabled=${busy || loading || !sample || batch.current?.model !== model}
+              aria-label=${`重新请求样本 ${i + 1}`} onClick=${() => start(i)}>重新请求<//></td></tr>`; })}
         </tbody></table></div>
       <//>
       <${Card} title="指纹分析" icon="chart" sub=${result ? '按指纹匹配结果排序' : '采样结束后在本地分析'}>

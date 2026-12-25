@@ -12,8 +12,7 @@ function stripModelPrefix(modelName = '', channelKey = '') {
   // Only remove this gateway's own wrapper. Upstream model names may already
   // start with provider tags such as [云愿] or [max], and those must be kept.
   return model
-    .replace(new RegExp(`^\\[${escapedPrefix}\\]`), '')
-    .replace(new RegExp(`^${escapedPrefix}/`, 'i'), '');
+    .replace(new RegExp(`^\\[${escapedPrefix}\\]`), '');
 }
 
 function convertOpenAIContentToAnthropic(content) {
@@ -373,116 +372,11 @@ function flattenTextContent(content) {
   }).filter(Boolean).join('\n');
 }
 
-function convertOpenAIChatToPrompt(data = {}) {
-  if (typeof data.prompt === 'string') return data.prompt;
-  if (!Array.isArray(data.messages)) return '';
-  return data.messages.map((message) => {
-    const role = message?.role || 'user';
-    const content = flattenTextContent(message?.content);
-    if (!content) return '';
-    if (role === 'system') return `System:\n${content}`;
-    if (role === 'assistant') return `Assistant:\n${content}`;
-    if (role === 'tool') return `Tool result:\n${content}`;
-    return `User:\n${content}`;
-  }).filter(Boolean).join('\n\n');
-}
-
-function buildUnlimitedChatPayload(data, realModel) {
-  const payload = {
-    model: realModel,
-    prompt: convertOpenAIChatToPrompt(data),
-  };
-  for (const key of ['temperature', 'top_p', 'max_tokens', 'max_completion_tokens', 'stop']) {
-    if (Object.prototype.hasOwnProperty.call(data, key)) payload[key] = data[key];
-  }
-  if (payload.max_completion_tokens != null && payload.max_tokens == null) {
-    payload.max_tokens = payload.max_completion_tokens;
-  }
-  delete payload.max_completion_tokens;
-  return payload;
-}
-
-function buildOpenAIChatCompletion(content, requestedModel, finishReason = 'stop') {
-  return {
-    id: `chatcmpl-${newRequestId()}`,
-    object: 'chat.completion',
-    created: Math.floor(Date.now() / 1000),
-    model: requestedModel,
-    choices: [
-      {
-        index: 0,
-        message: {
-          role: 'assistant',
-          content,
-        },
-        finish_reason: normalizeOpenAIFinishReason(finishReason),
-      },
-    ],
-    usage: {
-      prompt_tokens: 0,
-      completion_tokens: 0,
-      total_tokens: 0,
-    },
-  };
-}
-
-function reorderYepApiMessages(data) {
-  if (!data || !Array.isArray(data.messages) || data.messages.length === 0) return data;
-  const messages = data.messages;
-  let firstUserIdx = -1;
-  for (let i = 0; i < messages.length; i++) {
-    if (messages[i].role === 'user') { firstUserIdx = i; break; }
-  }
-  if (firstUserIdx <= 0) return data; // no leading non-user messages or first is already user
-  // Collect system and assistant messages before the first user message
-  const leading = messages.slice(0, firstUserIdx);
-  const rest = messages.slice(firstUserIdx);
-  // Merge leading messages into the system prompt
-  const systemParts = [];
-  const assistantParts = [];
-  for (const msg of leading) {
-    if (msg.role === 'system') {
-      systemParts.push(typeof msg.content === 'string' ? msg.content : JSON.stringify(msg.content));
-    } else if (msg.role === 'assistant') {
-      assistantParts.push(typeof msg.content === 'string' ? msg.content : JSON.stringify(msg.content));
-    }
-  }
-  const newMessages = [];
-  const mergedSystem = [
-    ...systemParts,
-    ...(assistantParts.length ? ['[Character Introduction]\n' + assistantParts.join('\n\n')] : []),
-  ].join('\n\n');
-  if (mergedSystem) {
-    newMessages.push({ role: 'system', content: mergedSystem });
-  }
-  newMessages.push(...rest);
-  return { ...data, messages: newMessages };
-}
-
-function isWorkBuddySensitiveClaudeChannel(channelKey = '', modelName = '') {
-  const key = String(channelKey || '').toLowerCase();
-  const model = String(modelName || '').toLowerCase();
-  return (key === 'cheap' || key === 'odirouter') && model.includes('claude');
-}
-
 function sanitizePayloadForUpstream(data, upstreamModel, channelKey = '') {
   if (!data || typeof data !== 'object') return { data, removedParams: [] };
   const next = { ...data };
   const removedParams = [];
   const model = String(upstreamModel || next.model || '').toLowerCase();
-
-  // These OpenAI-compatible Claude relays mishandle WorkBuddy's optional
-  // OpenAI-only tuning fields when the request also carries a large tool set.
-  // Keep the messages/tools intact and remove only fields that are not needed
-  // for Claude tool calling.
-  if (isWorkBuddySensitiveClaudeChannel(channelKey, model)) {
-    for (const key of ['reasoning_effort', 'stream_options', 'temperature']) {
-      if (Object.prototype.hasOwnProperty.call(next, key)) {
-        delete next[key];
-        removedParams.push(key);
-      }
-    }
-  }
 
   if (channelKey.toLowerCase().includes('vetta') || model.includes('gemini-4-argon')) {
     for (const key of ['top_p', 'tool_choice', 'presence_penalty', 'frequency_penalty', 'seed', 'logprobs', 'response_format', 'reasoning_effort']) {
@@ -547,9 +441,8 @@ function isForcedNonStreamModel(channelKey = '', modelName = '') {
     || name === 'gemini-3.5-flash-extra-low';
 }
 
-function shouldBufferNonStreamResponse(channelKey = '', modelName = '', body = '') {
-  return isForcedNonStreamModel(channelKey, modelName)
-    || isWorkBuddySensitiveClaudeChannel(channelKey, modelName);
+function shouldBufferNonStreamResponse(channelKey = '', modelName = '') {
+  return isForcedNonStreamModel(channelKey, modelName);
 }
 
 function convertResponsesInputToMessages(input) {
@@ -566,7 +459,29 @@ function convertResponsesInputToMessages(input) {
     }
     if (!item || typeof item !== 'object') continue;
     if (item.role && item.content != null && !item.type) {
-      messages.push({ role: item.role, content: item.content });
+      let content = item.content;
+      if (Array.isArray(content)) {
+        content = content.map(part => {
+          if (typeof part === 'string') return { type: 'text', text: part };
+          if (part?.type === 'input_text' || part?.type === 'output_text') {
+            return { type: 'text', text: part.text || '' };
+          }
+          if (part?.type === 'refusal') {
+            return { type: 'text', text: part.refusal || '' };
+          }
+          if (part?.type === 'input_image') {
+            return { type: 'image_url', image_url: { url: part.image_url || part.url || '' } };
+          }
+          return part;
+        });
+      }
+      if (item.role === 'assistant' && Array.isArray(content)) {
+        content = content.map(p => (typeof p === 'string' ? p : (p?.text || ''))).join('');
+      }
+      if (item.role === 'assistant' && !content && (!Array.isArray(item.tool_calls) || item.tool_calls.length === 0)) {
+        continue;
+      }
+      messages.push({ role: item.role === 'developer' ? 'system' : item.role, content });
       continue;
     }
     if (item.type === 'message' && item.role && item.content != null) {
@@ -574,36 +489,56 @@ function convertResponsesInputToMessages(input) {
       if (Array.isArray(content)) {
         content = content.map(part => {
           if (typeof part === 'string') return { type: 'text', text: part };
-          if (part?.type === 'input_text') return { type: 'text', text: part.text || '' };
+          if (part?.type === 'input_text' || part?.type === 'output_text') {
+            return { type: 'text', text: part.text || '' };
+          }
+          if (part?.type === 'refusal') {
+            return { type: 'text', text: part.refusal || '' };
+          }
           if (part?.type === 'input_image') {
             return { type: 'image_url', image_url: { url: part.image_url || part.url || '' } };
           }
           return part;
         });
       }
-      messages.push({ role: item.role, content });
+      if (item.role === 'assistant' && Array.isArray(content)) {
+        content = content.map(p => (typeof p === 'string' ? p : (p?.text || ''))).join('');
+      }
+      if (item.role === 'assistant' && !content) {
+        continue;
+      }
+      messages.push({ role: item.role === 'developer' ? 'system' : item.role, content });
       continue;
     }
     if (item.type === 'function_call') {
-      messages.push({
-        role: 'assistant',
-        content: null,
-        tool_calls: [{
-          id: item.call_id || item.id || '',
-          type: 'function',
-          function: {
-            name: item.name || '',
-            arguments: typeof item.arguments === 'string' ? item.arguments : JSON.stringify(item.arguments || {}),
-          },
-        }],
-      });
+      const toolCall = {
+        id: item.call_id || item.id || '',
+        type: 'function',
+        function: {
+          name: item.name || '',
+          arguments: typeof item.arguments === 'string' ? item.arguments : JSON.stringify(item.arguments || {}),
+        },
+        ...(item.extra_content && typeof item.extra_content === 'object' ? { extra_content: item.extra_content } : {}),
+      };
+      const prev = messages[messages.length - 1];
+      if (prev && prev.role === 'assistant') {
+        if (!Array.isArray(prev.tool_calls)) prev.tool_calls = [];
+        prev.tool_calls.push(toolCall);
+      } else {
+        messages.push({
+          role: 'assistant',
+          content: null,
+          tool_calls: [toolCall],
+        });
+      }
       continue;
     }
     if (item.type === 'function_call_output') {
+      const rawOutput = typeof item.output === 'string' ? item.output : JSON.stringify(item.output ?? '');
       messages.push({
         role: 'tool',
         tool_call_id: item.call_id || '',
-        content: typeof item.output === 'string' ? item.output : JSON.stringify(item.output || ''),
+        content: rawOutput || '(empty)',
       });
       continue;
     }
@@ -803,6 +738,64 @@ function convertOpenAIChatResultToAnthropicMessages(chatResult, requestedModel) 
 }
 
 
+const THOUGHT_SIGNATURE_CACHE_LIMIT = 2000;
+const thoughtSignatureCache = new Map();
+
+function rememberThoughtSignature(toolCallId, signature) {
+  const id = String(toolCallId || '').trim();
+  const sig = String(signature || '').trim();
+  if (!id || !sig) return;
+  if (thoughtSignatureCache.has(id)) thoughtSignatureCache.delete(id);
+  thoughtSignatureCache.set(id, sig);
+  while (thoughtSignatureCache.size > THOUGHT_SIGNATURE_CACHE_LIMIT) {
+    const oldestKey = thoughtSignatureCache.keys().next().value;
+    if (!oldestKey) break;
+    thoughtSignatureCache.delete(oldestKey);
+  }
+}
+
+function getCachedThoughtSignature(toolCallId) {
+  const id = String(toolCallId || '').trim();
+  return id ? (thoughtSignatureCache.get(id) || '') : '';
+}
+
+function captureThoughtSignaturesFromChatObject(obj, idByIndex = new Map()) {
+  if (!obj || typeof obj !== 'object') return;
+  for (const choice of Array.isArray(obj.choices) ? obj.choices : []) {
+    const toolCalls = choice?.message?.tool_calls || choice?.delta?.tool_calls;
+    if (!Array.isArray(toolCalls)) continue;
+    for (const tc of toolCalls) {
+      if (!tc || typeof tc !== 'object') continue;
+      const idx = Number.isInteger(tc.index) ? tc.index : null;
+      if (tc.id && idx !== null) idByIndex.set(idx, tc.id);
+      const callId = tc.id || (idx !== null ? idByIndex.get(idx) : '');
+      const sig = tc?.extra_content?.google?.thought_signature;
+      if (callId && sig) rememberThoughtSignature(callId, sig);
+    }
+  }
+}
+
+function captureThoughtSignaturesFromRawResponse(responseData = '') {
+  if (!responseData || !responseData.includes('thought_signature')) return;
+  try {
+    captureThoughtSignaturesFromChatObject(JSON.parse(responseData));
+    return;
+  } catch {
+    // SSE stream
+  }
+  const idByIndex = new Map();
+  for (const line of String(responseData).split('\n')) {
+    const trimmed = line.trim();
+    if (!trimmed.startsWith('data:')) continue;
+    const payload = trimmed.slice(5).trimStart();
+    if (!payload || payload === '[DONE]') continue;
+    try {
+      captureThoughtSignaturesFromChatObject(JSON.parse(payload), idByIndex);
+    } catch { }
+  }
+}
+
+
 export {
   escapeRegExp,
   stripModelPrefix,
@@ -827,12 +820,7 @@ export {
   convertOpenAIChatToAnthropic,
   convertAnthropicResponseToOpenAI,
   flattenTextContent,
-  convertOpenAIChatToPrompt,
-  buildUnlimitedChatPayload,
-  buildOpenAIChatCompletion,
-  reorderYepApiMessages,
   sanitizePayloadForUpstream,
-  isWorkBuddySensitiveClaudeChannel,
   getConfiguredModelParams,
   isForcedNonStreamModel,
   shouldBufferNonStreamResponse,
@@ -842,4 +830,8 @@ export {
   convertChatCompletionToResponsesFormat,
   convertAnthropicMessagesToOpenAIChat,
   convertOpenAIChatResultToAnthropicMessages,
+  rememberThoughtSignature,
+  getCachedThoughtSignature,
+  captureThoughtSignaturesFromChatObject,
+  captureThoughtSignaturesFromRawResponse,
 };

@@ -1,39 +1,37 @@
 import crypto from 'node:crypto';
 import {
-  config, modelMap, stats, channelKeyCursors, resetStats, LEGACY_MODEL_ALIASES,
+  config, modelMap, stats, channelKeyCursors, resetStats,
 } from './state.mjs';
 import {
   writeGatewayLog, logRequest, responseLogFields, requestLogOptions,
-  getClientIp, sanitizeHeaders, buildLogContext, truncateText,
+  getClientIp, sanitizeHeaders, buildLogContext, truncateText, extractErrorMessage,
   currentLogFile, readVisibleGatewayLogs, clearCurrentGatewayLog,
   saveStats, newRequestId, fingerprintKey, recordUpstreamKeyTest,
 } from './logger.mjs';
 import {
   isChannelEnabled, getChannelKeys, getForceEnabledChannelKeys, getActiveChannelKeys, isKeyDisabled,
   normalizeKeyList, normalizeStringArray,
-  normalizeExpiresAt, normalizeClientKeyEntry, normalizeChannelForSave,
+  normalizeExpiresAt, normalizeChannelForSave,
   normalizeImportedConfig, rebuildModelMap, saveConfig,
   classifyUpstreamKeyFailure, disableUpstreamChannelKey, enableUpstreamChannelKey,
 } from './config.mjs';
 import {
   stripModelPrefix, applyOpenAICompatiblePromptCache,
   isForcedNonStreamModel, sanitizePayloadForUpstream, getConfiguredModelParams,
-  reorderYepApiMessages, normalizeOpenAIFinishReason,
   convertResponsesInputToMessages, convertResponsesToolsToOpenAI, convertResponsesToolChoiceToOpenAI,
   convertChatCompletionToResponsesFormat,
   convertAnthropicMessagesToOpenAIChat, convertOpenAIChatResultToAnthropicMessages,
-  toPositiveInteger,
+  toPositiveInteger, getCachedThoughtSignature,
 } from './format-converters.mjs';
 import {
-  getClientKeyEntries, getClientKeyDashboardEntries, saveClientKeyEntries, findClientKeyEntry,
-  isClientKeyExpired, clientCanUseChannel, clientCanUseModel,
+  getClientKeyEntries, getClientKeyDashboardEntries, saveClientKeyEntries,
+  clientCanUseChannel, clientCanUseModel,
   getAccessibleModelEntries, getModelQuotaCost, consumeClientQuota,
-  adminAuth, clientAuth,
 } from './auth.mjs';
 import {
-  selectChannelKey, isYepApiChannel,
-  proxyRequest, proxyAnthropicChatRequest, proxyUnlimitedChatRequest,
+  proxyRequest, proxyAnthropicChatRequest,
 } from './proxy.mjs';
+import { resolveKeyProxy, requestViaProxy } from './key-proxy.mjs';
 const responseStateStore = new Map();
 const RESPONSE_STATE_LIMIT = 200;
 
@@ -83,8 +81,8 @@ function normalizeGeminiMessages(messages = []) {
           : JSON.stringify(msg.content);
 
       if (inLeadingSystem) {
-        leadingSystemParts.push(contentText);
-      } else {
+        if (contentText && contentText.trim()) leadingSystemParts.push(contentText);
+      } else if (contentText && contentText.trim()) {
         result.push({
           role: "user",
           content: `[System Note]\n${contentText}`,
@@ -100,7 +98,74 @@ function normalizeGeminiMessages(messages = []) {
           });
         }
       }
-      result.push(msg);
+      if (msg?.role === "assistant" && Array.isArray(msg.tool_calls) && msg.tool_calls.length > 0) {
+        const patchedToolCalls = msg.tool_calls.map(tc => {
+          if (!tc || typeof tc !== "object") return tc;
+          const existingSig = tc?.extra_content?.google?.thought_signature;
+          if (existingSig) return tc;
+          const sig = getCachedThoughtSignature(tc.id) || "skip_thought_signature_validator";
+          return {
+            ...tc,
+            extra_content: {
+              ...(tc.extra_content && typeof tc.extra_content === "object" ? tc.extra_content : {}),
+              google: {
+                ...(tc.extra_content?.google && typeof tc.extra_content.google === "object" ? tc.extra_content.google : {}),
+                thought_signature: sig,
+              },
+            },
+          };
+        });
+        const nextAssistant = { ...msg, tool_calls: patchedToolCalls };
+        if (nextAssistant.content === "" || (Array.isArray(nextAssistant.content) && nextAssistant.content.length === 0)) {
+          nextAssistant.content = null;
+        }
+        const prevMsg = result[result.length - 1];
+        if (prevMsg && prevMsg.role === "assistant") {
+          if (!Array.isArray(prevMsg.tool_calls)) prevMsg.tool_calls = [];
+          prevMsg.tool_calls.push(...patchedToolCalls);
+          if (!prevMsg.content && nextAssistant.content) prevMsg.content = nextAssistant.content;
+        } else {
+          result.push(nextAssistant);
+        }
+      } else if (msg?.role === "assistant") {
+        // Vertex AI Gemini rejects assistant messages that have neither text parts nor tool_calls.
+        const isEmptyAssistant =
+          msg.content == null ||
+          (typeof msg.content === "string" && !msg.content.trim()) ||
+          (Array.isArray(msg.content) && msg.content.every(p => !p || (p.type === "text" && (!p.text || !String(p.text).trim()))));
+        if (!isEmptyAssistant) {
+          result.push(msg);
+        }
+      } else if (msg?.role === "tool") {
+        const toolContent =
+          typeof msg.content === "string"
+            ? (msg.content.trim() ? msg.content : "(empty)")
+            : (msg.content == null ? "(empty)" : msg.content);
+        result.push({ ...msg, content: toolContent });
+      } else if (msg?.role === "user") {
+        // OpenUI / Vertex AI checks `content.trim()` on every user message; empty or whitespace-only
+        // placeholder user messages (common in SillyTavern presets) trigger HTTP 400 "User message cannot be empty".
+        let userContent = msg.content;
+        if (Array.isArray(userContent)) {
+          userContent = userContent.filter(p => {
+            if (!p) return false;
+            if (typeof p === "string") return Boolean(p.trim());
+            if (p.type === "text") return Boolean(p.text && String(p.text).trim());
+            return true;
+          });
+          if (userContent.length > 0) {
+            result.push({ ...msg, content: userContent });
+          }
+        } else if (typeof userContent === "string") {
+          if (userContent.trim()) {
+            result.push(msg);
+          }
+        } else if (userContent != null) {
+          result.push(msg);
+        }
+      } else {
+        result.push(msg);
+      }
     }
   }
 
@@ -109,6 +174,11 @@ function normalizeGeminiMessages(messages = []) {
       role: "system",
       content: leadingSystemParts.join("\n\n"),
     });
+  }
+
+  // Ensure at least one non-system message exists so Gemini contents[] is never empty.
+  if (!result.some(m => m.role !== "system")) {
+    result.push({ role: "user", content: "." });
   }
 
   return result;
@@ -154,7 +224,7 @@ function answerMarkerHoldbackLength(text = '', marker = AUTO_TRUNCATE_MARKER) {
 }
 
 // Wraps the client response. All proxy paths emit OpenAI-style SSE or JSON at
-// this layer, so a single transform covers openai/anthropic/unlimited formats.
+// this layer, so a single transform covers both openai and anthropic formats.
 function createAnswerTruncatingResponse(res, marker = AUTO_TRUNCATE_MARKER, onTruncated = () => {}) {
   let mode = ''; // '' | 'sse' | 'buffer' | 'passthrough'
   let bufferedStatus = 200;
@@ -391,39 +461,6 @@ function hydrateResponsesMessages(data = {}, messages = []) {
   return [...cloneMessages(previous.messages), ...messages];
 }
 
-function normalizeInteractivePayload(data = {}, upstreamModel = '', channelKey = '') {
-  if (channelKey !== 'interactive' || !Array.isArray(data.messages)) return data;
-
-  const messages = data.messages.map(message => (
-    message?.role === 'developer' ? { ...message, role: 'system' } : message
-  ));
-
-  // Interactive's Fable route currently accepts oversized prompts but can end
-  // them with 2-3 completion tokens and no content. Keep the leading system
-  // instructions and the newest conversation turns under a conservative wire
-  // size, which leaves room for the requested completion.
-  if (!String(upstreamModel).includes('anthropic/claude-fable-5')) {
-    return { ...data, messages };
-  }
-
-  const maxMessageChars = 1000000;
-  const leadingSystem = [];
-  let firstConversationIndex = 0;
-  while (firstConversationIndex < messages.length && messages[firstConversationIndex]?.role === 'system') {
-    leadingSystem.push(messages[firstConversationIndex]);
-    firstConversationIndex += 1;
-  }
-  let used = JSON.stringify(leadingSystem).length;
-  const tail = [];
-  for (let index = messages.length - 1; index >= firstConversationIndex; index -= 1) {
-    const size = JSON.stringify(messages[index]).length;
-    if (tail.length > 0 && used + size > maxMessageChars) break;
-    tail.unshift(messages[index]);
-    used += size;
-  }
-  return { ...data, messages: [...leadingSystem, ...tail] };
-}
-
 async function handleChatCompletions(req, res, body, requestId) {
   let data;
   try {
@@ -473,17 +510,6 @@ async function handleChatCompletions(req, res, body, requestId) {
       inputContent: logContext.inputContent,
     });
     return;
-  }
-
-  const aliasedModelName = LEGACY_MODEL_ALIASES.get(modelName);
-  if (aliasedModelName) {
-    writeGatewayLog('model_legacy_alias', {
-      requestId,
-      requestedModel: modelName,
-      matchedModel: aliasedModelName,
-    });
-    data.model = aliasedModelName;
-    modelName = aliasedModelName;
   }
 
   let entry = modelMap.get(modelName);
@@ -591,17 +617,19 @@ async function handleChatCompletions(req, res, body, requestId) {
     return;
   }
 
-  // Strip prefix from model name for upstream
   const upstreamModel = entry.upstreamModel;
-  // Remove provider prefixes like "local/" before passing upstream.
   const realModel = stripModelPrefix(upstreamModel, entry.channelKey);
   const modelParams = getConfiguredModelParams(channel, modelName);
-  const channelInput = channel.format === 'anthropic' || channel.format === 'unlimited_api_chat'
+  // Channel-wide default: fills max_tokens only when the client sent no output limit of its own.
+  const defaultMaxTokens = toPositiveInteger(channel.default_max_tokens);
+  if (defaultMaxTokens && data.max_tokens == null && data.max_completion_tokens == null && modelParams.max_tokens == null) {
+    modelParams.max_tokens = defaultMaxTokens;
+  }
+  const channelInput = channel.format === 'anthropic'
     ? { ...data, ...modelParams, model: realModel }
     : applyOpenAICompatiblePromptCache({ ...data, ...modelParams, model: realModel }, channel);
   const sanitized = sanitizePayloadForUpstream(channelInput, upstreamModel, entry.channelKey);
   data = sanitized.data;
-  data = normalizeInteractivePayload(data, upstreamModel, entry.channelKey);
   if (/gemini/i.test(upstreamModel)) {
     if (Array.isArray(data.messages)) {
       data = { ...data, messages: normalizeGeminiMessages(data.messages) };
@@ -609,10 +637,6 @@ async function handleChatCompletions(req, res, body, requestId) {
     if (Array.isArray(data.tools)) {
       data = { ...data, tools: normalizeGeminiToolSchemas(data.tools) };
     }
-  }
-  // YepAPI: reorder messages to avoid assistant-before-user pattern that triggers broken Google routing
-  if (isYepApiChannel(channel) && Array.isArray(data.messages)) {
-    data = reorderYepApiMessages(data);
   }
   if (isForcedNonStreamModel(entry.channelKey, upstreamModel)) {
     data.stream = false;
@@ -659,7 +683,7 @@ async function handleChatCompletions(req, res, body, requestId) {
       marker: autoTruncateMarker,
     });
   }
-  body = JSON.stringify(data);  // 已经过滤过参数的 data
+  body = JSON.stringify(data);
   writeGatewayLog('model_routed', {
     requestId,
     requestedModel: modelName,
@@ -682,76 +706,8 @@ async function handleChatCompletions(req, res, body, requestId) {
     ? createAnswerTruncatingResponse(res, autoTruncateMarker, () => { logContext.autoTruncated = true; })
     : res;
   try {
-    if (channel.format === 'grailgun_widget') {
-      throw new Error('grailgun_widget channel format is no longer supported');
-      const created = Math.floor(Date.now() / 1000);
-      const completionId = `chatcmpl-${requestId}`;
-      const finishReason = result.toolCalls ? 'tool_calls' : 'stop';
-      const message = {
-        role: 'assistant',
-        content: result.text,
-        ...(result.toolCalls ? { tool_calls: result.toolCalls } : {}),
-      };
-      if (data.stream) {
-        clientRes.write(`data: ${JSON.stringify({
-          id: completionId,
-          object: 'chat.completion.chunk',
-          created,
-          model: modelName,
-          choices: [{
-            index: 0,
-            delta: { role: 'assistant', ...(result.toolCalls ? { tool_calls: result.toolCalls } : { content: result.text }) },
-            finish_reason: null,
-          }],
-        })}\n\n`);
-        clientRes.write(`data: ${JSON.stringify({
-          id: completionId,
-          object: 'chat.completion.chunk',
-          created,
-          model: modelName,
-          choices: [{ index: 0, delta: {}, finish_reason: finishReason }],
-          usage: {
-            prompt_tokens: result.promptTokens,
-            completion_tokens: result.completionTokens,
-            total_tokens: result.promptTokens + result.completionTokens,
-          },
-        })}\n\n`);
-        clientRes.end('data: [DONE]\n\n');
-      } else {
-        clientRes.writeHead(200, { 'Content-Type': 'application/json' });
-        clientRes.end(JSON.stringify({
-          id: completionId,
-          object: 'chat.completion',
-          created,
-          model: modelName,
-          choices: [{ index: 0, message, finish_reason: finishReason }],
-          usage: {
-            prompt_tokens: result.promptTokens,
-            completion_tokens: result.completionTokens,
-            total_tokens: result.promptTokens + result.completionTokens,
-          },
-        }));
-      }
-      logRequest(modelName, channel.name, result.promptTokens + result.completionTokens, true,
-        requestLogOptions(logContext, requestId, null, {
-          statusCode: 200,
-          inputTokens: result.promptTokens,
-          outputTokens: result.completionTokens,
-        }));
-      writeGatewayLog('request_complete', responseLogFields(logContext, {
-        requestId,
-        model: modelName,
-        channelKey: entry.channelKey,
-        channel: channel.name,
-        statusCode: 200,
-        inputTokens: result.promptTokens,
-        outputTokens: result.completionTokens,
-        totalTokens: result.promptTokens + result.completionTokens,
-      }));
-    } else if (channel.format === 'anthropic') {
+    if (channel.format === 'anthropic') {
       await proxyAnthropicChatRequest(channel, req, clientRes, data, upstreamModel, modelName, requestId, logContext, entry.channelKey);
-    } else if (channel.format === 'unlimited_api_chat') {
-      await proxyUnlimitedChatRequest(channel, req, clientRes, data, upstreamModel, modelName, requestId, logContext, entry.channelKey);
     } else {
       await proxyRequest(channel, req, clientRes, body, upstreamModel, requestId, logContext, entry.channelKey);
     }
@@ -792,8 +748,6 @@ async function handleModels(req, res) {
     }
   }
 
-
-
   res.writeHead(200, { 'Content-Type': 'application/json' });
   res.end(JSON.stringify({ object: 'list', data: models }));
 }
@@ -830,6 +784,7 @@ function getChannelKeyDashboard(channelKey, ch = {}) {
       totalErrors: Number(usage.totalErrors) || 0,
       totalInputTokens: Number(usage.totalInputTokens) || 0,
       totalOutputTokens: Number(usage.totalOutputTokens) || 0,
+      proxyUrl: resolveKeyProxy(ch, fingerprint, key),
     };
   });
   return {
@@ -891,24 +846,20 @@ async function testUpstreamChannelKey(channelKey, key, options = {}) {
       'anthropic-version': ch.anthropic_version || '2023-06-01',
     };
     requestBody = { model: realModel, max_tokens: 5, messages: [{ role: 'user', content: 'ping' }] };
-  } else if (format === 'unlimited_api_chat') {
-    chatUrl = `${baseUrl}/api/chat`;
-    headers = { 'Content-Type': 'application/json', 'Authorization': `Bearer ${trimmedKey}` };
-    requestBody = { model: realModel, prompt: 'ping' };
   } else {
-    chatUrl = `${baseUrl}/chat/completions`;
-    headers = isYepApiChannel(ch)
-      ? { 'Content-Type': 'application/json', 'x-api-key': trimmedKey }
-      : { 'Content-Type': 'application/json', 'Authorization': `Bearer ${trimmedKey}` };
+    chatUrl = `${baseUrl}${ch.endpoint_suffix || '/chat/completions'}`;
+    headers = { 'Content-Type': 'application/json', 'Authorization': `Bearer ${trimmedKey}` };
     requestBody = { model: realModel, messages: [{ role: 'user', content: 'ping' }], max_tokens: 5, stream: false };
   }
 
   try {
-    const upstream = await fetch(chatUrl, {
+    const keyProxyUrl = resolveKeyProxy(ch, fingerprintKey(trimmedKey, channelKey), trimmedKey);
+    const upstream = await requestViaProxy(chatUrl, {
       method: 'POST',
       headers,
       body: JSON.stringify(requestBody),
-      signal: AbortSignal.timeout(1800000),
+      timeoutMs: 1800000,
+      proxyUrl: keyProxyUrl,
     });
     const text = await upstream.text();
     const data = parseUpstreamTestPayload(text);
@@ -985,6 +936,8 @@ async function handleConfigAPI(req, res, url, body) {
       .map(([key, ch]) => ({ key: `channel:${key}`, name: ch.name || key, url: ch.website, source: 'channel' }));
     const websiteButtons = savedButtons.length ? savedButtons : channelWebsiteButtons;
     res.end(JSON.stringify({
+      port: config.port,
+      admin_key: config.api_key,
       channels: config.channels,
       website_buttons: websiteButtons,
       api_keys: getClientKeyDashboardEntries(),
@@ -1096,7 +1049,7 @@ ${normalizedUrl}`;
     const count = Math.min(Math.max(parseInt(d.count || '1', 10) || 1, 1), 100);
     const prefix = String(d.prefix || 'key').trim().replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 24) || 'key';
     const allowedChannels = normalizeStringArray(d.allowed_channels);
-    const allowedModels = normalizeStringArray(d.allowed_models).filter(model => modelMap.has(model));
+    const allowedModels = normalizeStringArray(d.allowed_models);
     const quotaLimit = Math.max(0, Math.floor(Number(d.quota_limit) || 0));
     const expiresAt = normalizeExpiresAt(d.expires_at);
     const existingEntries = getClientKeyEntries();
@@ -1147,8 +1100,10 @@ ${normalizedUrl}`;
     const nextEntry = {
       key,
       name: String(d.name || '').trim(),
-      allowed_channels: normalizeStringArray(d.allowed_channels).filter(channelKey => Boolean(config.channels[channelKey])),
-      allowed_models: normalizeStringArray(d.allowed_models).filter(model => modelMap.has(model)),
+      // Unknown names are kept on purpose: filtering them out could empty the
+      // list, and an empty list means "no restriction".
+      allowed_channels: normalizeStringArray(d.allowed_channels),
+      allowed_models: normalizeStringArray(d.allowed_models),
       quota_limit: Math.max(0, Math.floor(Number(d.quota_limit) || 0)),
       quota_used: Math.max(0, Math.floor(Number(d.quota_used) || 0)),
       expires_at: normalizeExpiresAt(d.expires_at),
@@ -1302,6 +1257,7 @@ ${normalizedUrl}`;
       auto_truncate_marker,
       auto_truncate_prompt,
       key_strategy,
+      endpoint_suffix,
       enabled,
       isNew,
       previousChannelKey,
@@ -1335,9 +1291,10 @@ ${normalizedUrl}`;
     }
 
     const existingChannel = config.channels[oldChannelKey] || config.channels[channelKey] || {};
+    // Sending neither `key` nor `keys` leaves the channel's key list untouched.
     const configuredKeys = normalizeKeyList([
       key || existingChannel.key || '',
-      ...(Array.isArray(keys) ? keys : []),
+      ...(Array.isArray(keys) ? keys : (key ? [] : getChannelKeys(existingChannel))),
     ]);
     config.channels[channelKey] = normalizeChannelForSave({
       name: name || existingChannel.name || channelKey,
@@ -1368,11 +1325,23 @@ ${normalizedUrl}`;
       ...(Object.prototype.hasOwnProperty.call(d, 'key_strategy')
         ? (key_strategy === 'sticky' ? { key_strategy: 'sticky' } : {})
         : (existingChannel.key_strategy === 'sticky' ? { key_strategy: 'sticky' } : {})),
+      ...(Object.prototype.hasOwnProperty.call(d, 'endpoint_suffix')
+        ? { endpoint_suffix }
+        : (existingChannel.endpoint_suffix ? { endpoint_suffix: existingChannel.endpoint_suffix } : {})),
       ...(existingChannel.model_params && typeof existingChannel.model_params === 'object'
         ? { model_params: existingChannel.model_params }
         : {}),
+      ...(existingChannel.model_overrides && typeof existingChannel.model_overrides === 'object'
+        ? { model_overrides: existingChannel.model_overrides }
+        : {}),
+      ...(toPositiveInteger(existingChannel.default_max_tokens)
+        ? { default_max_tokens: toPositiveInteger(existingChannel.default_max_tokens) }
+        : {}),
       // Preserve server-managed family routing when editing a channel in UI.
       ...(existingChannel.claude_provider ? { claude_provider: existingChannel.claude_provider } : {}),
+      ...(existingChannel.key_proxies && typeof existingChannel.key_proxies === 'object' && !Array.isArray(existingChannel.key_proxies)
+        ? { key_proxies: existingChannel.key_proxies } : {}),
+      ...(existingChannel.proxy_url ? { proxy_url: existingChannel.proxy_url } : {}),
       enabled: enabled !== false,
       models: models || [],
     });
@@ -1469,23 +1438,14 @@ ${normalizedUrl}`;
   if (url === '/api/probe-models' && req.method === 'POST') {
     try {
       const d = JSON.parse(body);
-      const { base_url, key, channelKey } = d;
-      const format = d.format || (channelKey && config.channels[channelKey]?.format) || '';
+      const { base_url, key } = d;
       if (!base_url || !key) {
         res.writeHead(400, { 'Content-Type': 'application/json' });
         res.end(JSON.stringify({ ok: false, error: '缺少 base_url 或 key' }));
         return true;
       }
       const rootUrl = base_url.replace(/\/+$/, '');
-      const upstreamHostname = new URL(rootUrl).hostname.toLowerCase();
-      const isCline = upstreamHostname === 'api.cline.bot';
-      const isMlpal = upstreamHostname === 'models.mlpal.ai';
-      const modelsPath = isCline
-        ? '/ai/cline/recommended-models'
-        : format === 'unlimited_api_chat' || /(^|\.)unlimited\.surf$/i.test(upstreamHostname)
-          ? '/api/models'
-          : '/models';
-      const modelsUrl = rootUrl + modelsPath;
+      const modelsUrl = rootUrl + '/models';
       const upstream = await fetch(modelsUrl, {
         headers: { 'Authorization': `Bearer ${key}`, 'Content-Type': 'application/json' },
         signal: AbortSignal.timeout(10000),
@@ -1495,17 +1455,14 @@ ${normalizedUrl}`;
       try {
         json = JSON.parse(text);
       } catch {
-        throw new Error(`上游返回非 JSON (${upstream.status})，URL: ${modelsPath}`);
+        throw new Error(`上游返回非 JSON (${upstream.status})，URL: /models`);
       }
       if (!upstream.ok) {
         throw new Error(json?.error?.message || json?.message || `上游 HTTP ${upstream.status}`);
       }
-      const modelEntries = isCline
-        ? [...(json.recommended || []), ...(json.free || []), ...(json.clinePass || [])]
-        : Array.isArray(json.data) ? json.data : Array.isArray(json.models) ? json.models : [];
+      const modelEntries = Array.isArray(json.data) ? json.data : Array.isArray(json.models) ? json.models : [];
       const models = [...new Set(modelEntries
-        .filter(m => typeof m !== 'object' || (m?.is_deprecated !== true
-          && (isMlpal ? m?.capabilities?.operation === 'chat' : m?.capabilities?.operation !== 'embedding')))
+        .filter(m => typeof m !== 'object' || (m?.is_deprecated !== true && m?.capabilities?.operation !== 'embedding'))
         .map(m => typeof m === 'string' ? m : m?.id || m?.model_tag)
         .filter(Boolean))];
       res.writeHead(200, { 'Content-Type': 'application/json' });
@@ -1532,7 +1489,7 @@ ${normalizedUrl}`;
         res.end(JSON.stringify({ ok: false, error: '渠道已禁用' }));
         return true;
       }
-      const model = ch.models[0];
+      const model = d.model || ch.models[0];
       if (!model) {
         res.writeHead(200, { 'Content-Type': 'application/json' });
         res.end(JSON.stringify({ ok: false, error: '渠道没有模型' }));
@@ -1544,10 +1501,11 @@ ${normalizedUrl}`;
         res.end(JSON.stringify({ ok: false, error: '渠道没有可用 Key，请先恢复或导入 Key' }));
         return true;
       }
-      const result = await testUpstreamChannelKey(channelKey, activeKeys[0], { autoDisable: true });
+      const result = await testUpstreamChannelKey(channelKey, activeKeys[0], { model, autoDisable: true });
       res.writeHead(200, { 'Content-Type': 'application/json' });
       res.end(JSON.stringify({
         ok: result.pass === true,
+        model: result.model || model,
         reply: result.reply || '',
         error: result.pass ? '' : (result.error || result.reason || '测试失败'),
         status: result.status,
@@ -1565,6 +1523,7 @@ ${normalizedUrl}`;
   if (url === '/api/config/channel-keys/test' && req.method === 'POST') {
     const d = JSON.parse(body || '{}');
     const result = await testUpstreamChannelKey(d.channelKey, d.key, {
+      model: d.model,
       reenable: d.reenable === true,
       autoDisable: d.autoDisable !== false,
     });
@@ -1753,6 +1712,13 @@ ${normalizedUrl}`;
       disabledMeta[newKey] = disabledMeta[oldKey];
       delete disabledMeta[oldKey];
     }
+    const oldFp = fingerprintKey(oldKey, channelKey);
+    const newFp = fingerprintKey(newKey, channelKey);
+    let keyProxies = ch.key_proxies && typeof ch.key_proxies === 'object' && !Array.isArray(ch.key_proxies) ? { ...ch.key_proxies } : null;
+    if (keyProxies && oldFp !== newFp && Object.prototype.hasOwnProperty.call(keyProxies, oldFp)) {
+      keyProxies[newFp] = keyProxies[oldFp];
+      delete keyProxies[oldFp];
+    }
     config.channels[channelKey] = normalizeChannelForSave({
       ...ch,
       key: nextKeys[0],
@@ -1760,6 +1726,7 @@ ${normalizedUrl}`;
       disabled_keys: disabledKeys,
       disabled_key_meta: disabledMeta,
       force_enabled_keys: getForceEnabledChannelKeys(ch).filter(key => key !== oldKey).concat(wasForceEnabled ? [newKey] : []),
+      ...(keyProxies ? { key_proxies: keyProxies } : {}),
     });
     channelKeyCursors.delete(channelKey);
     saveConfig();
@@ -1791,7 +1758,12 @@ ${normalizedUrl}`;
       res.end(JSON.stringify({ ok: false, error: '至少保留一个 Key' }));
       return true;
     }
-    config.channels[channelKey] = normalizeChannelForSave({ ...ch, key: remainingKeys[0], keys: remainingKeys, force_enabled_keys: getForceEnabledChannelKeys(ch).filter(key => remainingKeys.includes(key)) });
+    let keyProxies = ch.key_proxies && typeof ch.key_proxies === 'object' && !Array.isArray(ch.key_proxies) ? { ...ch.key_proxies } : null;
+    if (keyProxies) {
+      const remainingFps = new Set(remainingKeys.map(key => fingerprintKey(key, channelKey)));
+      keyProxies = Object.fromEntries(Object.entries(keyProxies).filter(([fp]) => remainingFps.has(fp)));
+    }
+    config.channels[channelKey] = normalizeChannelForSave({ ...ch, key: remainingKeys[0], keys: remainingKeys, force_enabled_keys: getForceEnabledChannelKeys(ch).filter(key => remainingKeys.includes(key)), ...(keyProxies ? { key_proxies: keyProxies } : {}) });
     channelKeyCursors.delete(channelKey);
     saveConfig();
     res.writeHead(200, { 'Content-Type': 'application/json' });
@@ -1926,6 +1898,8 @@ async function handleResponses(req, res, body, requestId) {
   if (wantsStream) {
     const chatBody = JSON.stringify(chatData);
     let headersSent = false;
+    let errorStatus = 0;
+    let errorBody = '';
     let isFirst = true;
     let finalized = false;
     let outputText = '';
@@ -2035,6 +2009,7 @@ async function handleResponses(req, res, body, requestId) {
       writeHead(status, headers) {
         if (!headersSent) {
           if (status >= 400) {
+            errorStatus = status;
             res.writeHead(status, { 'Content-Type': 'application/json' });
           } else {
             res.writeHead(200, {
@@ -2050,7 +2025,12 @@ async function handleResponses(req, res, body, requestId) {
       setHeader() { },
       getHeader(name) { return res.getHeader(name); },
       write(chunk) {
-        upstreamSseBuffer += typeof chunk === 'string' ? chunk : chunk.toString();
+        const str = typeof chunk === 'string' ? chunk : chunk.toString();
+        if (errorStatus) {
+          errorBody += str;
+          return;
+        }
+        upstreamSseBuffer += str;
         const lines = upstreamSseBuffer.split('\n');
         upstreamSseBuffer = lines.pop() || '';
         for (const line of lines) {
@@ -2063,6 +2043,18 @@ async function handleResponses(req, res, body, requestId) {
           }
           try {
             const chatChunk = JSON.parse(payload);
+            if (chatChunk?.error || chatChunk?.type === 'error') {
+              const errMsg = extractErrorMessage(chatChunk) || 'Upstream stream error';
+              if (isFirst) {
+                isFirst = false;
+                res.write('data: ' + JSON.stringify({
+                  type: 'response.created',
+                  response: { id: responseId, object: 'response', status: 'in_progress', model: data.model || '', output: [] },
+                }) + '\n\n');
+              }
+              finalizeFailed(errMsg);
+              return;
+            }
             if (isFirst) {
               isFirst = false;
               res.write('data: ' + JSON.stringify({
@@ -2085,7 +2077,15 @@ async function handleResponses(req, res, body, requestId) {
             }
             if (Array.isArray(delta?.tool_calls)) {
               for (const toolCall of delta.tool_calls) {
-                const index = Number.isInteger(toolCall.index) ? toolCall.index : 0;
+                let index;
+                if (Number.isInteger(toolCall.index)) {
+                  index = toolCall.index;
+                } else if (toolCall.id) {
+                  const existing = [...toolCallsByIndex.entries()].find(([, s]) => s.callId === toolCall.id);
+                  index = existing ? existing[0] : toolCallsByIndex.size;
+                } else {
+                  index = Math.max(0, toolCallsByIndex.size - 1);
+                }
                 const state = startToolOutput(toolCall, index);
                 const argsDelta = toolCall.function?.arguments || '';
                 if (argsDelta) {
@@ -2101,6 +2101,21 @@ async function handleResponses(req, res, body, requestId) {
       },
       end(endData) {
         if (endData) fakeRes.write(endData);
+        if (errorStatus) {
+          let message = errorBody;
+          let type = 'upstream_error';
+          try {
+            const parsed = JSON.parse(errorBody);
+            message = extractErrorMessage(parsed) || message;
+            const errObj = Array.isArray(parsed) ? parsed[0]?.error : parsed?.error;
+            if (errObj?.type || errObj?.status) type = String(errObj.type || errObj.status);
+          } catch { }
+          if (!res.writableEnded) {
+            res.end(JSON.stringify({ error: { message, type, code: errorStatus } }));
+          }
+          fakeRes.writableEnded = true;
+          return;
+        }
         if (upstreamSseBuffer.trim()) fakeRes.write('\n');
         if (!finalized && headersSent) {
           if (!isFirst) finalizeCompleted();
@@ -2316,7 +2331,12 @@ async function handleAnthropicMessages(req, res, body, requestId) {
         if (errorStatus) {
           let message = errorBody;
           let type = 'api_error';
-          try { const e = JSON.parse(errorBody); message = e.error?.message || message; type = e.error?.type || type; } catch { }
+          try {
+            const e = JSON.parse(errorBody);
+            message = extractErrorMessage(e) || message;
+            const errObj = Array.isArray(e) ? e[0]?.error : e?.error;
+            type = errObj?.type || errObj?.status || type;
+          } catch { }
           if (!res.writableEnded) res.end(JSON.stringify({ type: 'error', error: { type, message } }));
         } else {
           if (sseBuffer.trim()) fakeRes.write('\n');

@@ -42,10 +42,23 @@ export async function serveDetector(req, res) {
     const real = await fs.promises.realpath(target);
     const realRoot = await fs.promises.realpath(root);
     if (!real.startsWith(realRoot + path.sep)) return fail(404);
+    const immutable = pathname.startsWith('/lm-detector/data/chunks/') || pathname.startsWith('/lm-detector/native/assets/');
+    const etag = `W/"${stat.size.toString(16)}-${Math.trunc(stat.mtimeMs).toString(16)}"`;
+    const cacheControl = immutable ? 'public, max-age=31536000, immutable' : 'private, no-cache';
+    if (req.headers['if-none-match'] === etag) {
+      res.writeHead(304, {
+        'ETag': etag,
+        'Cache-Control': cacheControl,
+      });
+      res.end();
+      return true;
+    }
     res.writeHead(200, {
       'Content-Type': mime[path.extname(target)] || 'application/octet-stream',
       'Content-Length': stat.size,
-      'Cache-Control': 'private, no-cache',
+      'ETag': etag,
+      'Last-Modified': stat.mtime.toUTCString(),
+      'Cache-Control': cacheControl,
       'X-Content-Type-Options': 'nosniff',
       'Referrer-Policy': 'same-origin',
       'X-Robots-Tag': 'noindex, nofollow',
