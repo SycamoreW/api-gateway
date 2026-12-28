@@ -1,0 +1,60 @@
+import assert from 'node:assert/strict';
+import http from 'node:http';
+import { once } from 'node:events';
+import { spawn } from 'node:child_process';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+const tmp = fs.mkdtempSync(path.join(os.tmpdir(),'gateway-test-'));
+for (const f of fs.readdirSync(import.meta.dirname).filter(f=>f.endsWith('.mjs'))) fs.copyFileSync(path.join(import.meta.dirname,f),path.join(tmp,f));
+const hits=[];
+const upstream=http.createServer(async(req,res)=>{
+  let raw='';for await(const chunk of req)raw+=chunk;
+  const body=JSON.parse(raw);hits.push({path:req.url,headers:req.headers,body});
+  res.setHeader('Content-Type','application/json');
+  const row={url:'https://example.org',title:'Example',description:'ok'};
+  if(body.query==='failure'){res.writeHead(429);res.end('secret');return;}
+  res.end(JSON.stringify(body.messages?{choices:[{message:{role:'assistant',content:'ok'}}]}:body.prompt?{data:[{b64_json:'iVBORw0KGgo='}]}:{results:req.headers['x-api-key']?{web:[row]}:[row]}));
+});
+upstream.listen(0,'127.0.0.1');await once(upstream,'listening');
+const portProbe=http.createServer().listen(0,'127.0.0.1');await once(portProbe,'listening');const port=portProbe.address().port;portProbe.close();
+const channels={};
+for(const name of ['context','mockyou','deepseek','json','off','demo','art']) channels[name]={name,enabled:name!=='off',base_url:`http://127.0.0.1:${upstream.address().port}/v1`,format:name==='demo'?'openai':name==='art'?'images':`search-${name==='off'?'json':name==='mockyou'?'you':name}`,key:name==='context'?'':'secret',models:name==='demo'?['[demo]chat','[demo]gpt-image-demo']:[`[${name}]${name==='art'?'paint':'web'}`]};
+fs.writeFileSync(path.join(tmp,'config.json'),JSON.stringify({channels,port,api_key:'admin-test',api_keys:[{key:'limited',quota_limit:1,allowed_models:['[mockyou]web']},{key:'chatonly',allowed_models:['[demo]chat']}],models:{}}));
+const child=spawn(process.execPath,['index.mjs'],{cwd:tmp,stdio:['ignore','pipe','inherit']});
+try {
+  await once(child.stdout,'data',{signal:AbortSignal.timeout(5000)});
+  const post=async(p,d,key='admin-test',status=200)=>{
+    const res=await fetch(`http://127.0.0.1:${port}/v1/${p}`,{method:d?'POST':'GET',headers:{'content-type':'application/json',authorization:`Bearer ${key}`},body:JSON.stringify(d)});
+    const text=await res.text();assert.equal(res.status,status,text);return text?JSON.parse(text):null;
+  };
+  const mcp=(method,params,key)=>post('mcp',{jsonrpc:'2.0',id:1,method,params},key);
+  await post('mcp',{},'bad',401);
+  assert.equal((await mcp('initialize',{protocolVersion:'2025-06-18'})).result.protocolVersion,'2025-06-18');
+  await post('mcp',{jsonrpc:'2.0',method:'notifications/initialized'},undefined,202);
+  assert.deepEqual((await mcp('tools/list')).result.tools.map(t=>t.name),['web_search','generate_image']);
+  assert.equal((await mcp('tools/list',{},'chatonly')).result.tools.length,0);
+  assert.deepEqual((await post('models')).data.map(m=>m.id),['[demo]chat']);
+  assert.equal((await post('models?type=image')).data.length,2);
+  assert.equal((await post('models?type=search')).data.length,4);
+  await post('chat/completions',{model:'gpt-image-demo',messages:[]},undefined,400);
+  await post('search',{query:'test',provider:'off'},undefined,400);
+  await post('search',{query:'test',provider:'deepseek'},'limited',400);
+  await post('images/generations',{prompt:'test',model:'chat'},undefined,400);
+  assert.equal(hits.length,0);
+  assert.equal((await post('search',{query:'test'})).results[0].snippet,'ok');
+  assert.equal(hits.at(-1).headers.authorization,undefined);
+  assert.equal(hits.at(-1).body.limit,5);
+  assert.equal((await post('search',{query:'test',provider:'mockyou'},'limited')).results.length,1);
+  assert.equal(hits.at(-1).headers['x-api-key'],'secret');assert.equal(hits.at(-1).headers.authorization,undefined);
+  await post('search',{query:'test'},'limited',429);
+  const result=await mcp('tools/call',{name:'web_search',arguments:{query:'test',provider:'[deepseek]web',limit:3}});
+  assert.equal(result.result.content[0].type,'text');assert.equal(hits.at(-1).path,'/v1/tools/search');assert.equal(hits.at(-1).body.count,3);
+  assert.equal(hits.at(-1).headers.authorization,'Bearer secret');
+  assert.equal((await post('search',{query:'failure',provider:'json'},undefined,429)).error.message.includes('secret'),false);
+  await post('images/generations',{prompt:'test',model:'[demo]gpt-image-demo',size:'1024x1024'});
+  assert.equal(hits.at(-1).path,'/v1/images/generations');assert.equal(hits.at(-1).body.model,'gpt-image-demo');
+  assert.equal((await mcp('tools/call',{name:'generate_image',arguments:{model:'[art]paint',prompt:'test'}})).result.content[0].type,'image');
+  await post('chat/completions',{model:'[demo]chat',messages:[{role:'user',content:'hi'}]});assert.equal(hits.at(-1).path,'/v1/chat/completions');
+  console.log('PASS: auth, discovery, quota, search adapters, images, MCP, chat regression');
+} finally {child.kill();upstream.close();await once(child,'exit');fs.rmSync(tmp,{recursive:true});}

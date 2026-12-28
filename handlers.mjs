@@ -1,3 +1,4 @@
+import { capability } from './tools.mjs';
 import crypto from 'node:crypto';
 import {
   config, modelMap, stats, channelKeyCursors, resetStats,
@@ -512,6 +513,7 @@ async function handleChatCompletions(req, res, body, requestId) {
     return;
   }
 
+  let routedId = modelName;
   let entry = modelMap.get(modelName);
   if (entry && !clientCanUseModel(req, modelName, entry.channelKey)) {
     entry = null;
@@ -540,6 +542,7 @@ async function handleChatCompletions(req, res, body, requestId) {
     // Use first match
     const [matched, info] = candidates[0];
     entry = info;
+    routedId = matched;
     writeGatewayLog('model_partial_match', {
       requestId,
       requestedModel: modelName,
@@ -584,6 +587,12 @@ async function handleChatCompletions(req, res, body, requestId) {
     return;
   }
 
+  const kind = capability(channel, routedId);
+  if (kind !== 'chat') {
+    const endpoint = kind === 'search' ? '/v1/search' : '/v1/images/generations';
+    res.writeHead(400, { 'Content-Type': 'application/json' });
+    return res.end(JSON.stringify({ error: { message: `Use ${endpoint} or /v1/mcp`, type: 'wrong_endpoint' } }));
+  }
   const quota = consumeClientQuota(req, modelName);
   if (!quota.ok) {
     const statusCode = quota.statusCode || 429;
@@ -733,12 +742,12 @@ async function handleChatCompletions(req, res, body, requestId) {
   }
 }
 
-async function handleModels(req, res) {
+async function handleModels(req, res, type = 'chat') {
   // Build model list from all channels
   const models = [];
   for (const [ckey, ch] of Object.entries(config.channels)) {
     for (const m of ch.models) {
-      if (!clientCanUseModel(req, m, ckey)) continue;
+      if (!clientCanUseModel(req, m, ckey) || capability(ch, m) !== type) continue;
       models.push({
         id: m,
         object: 'model',
@@ -832,6 +841,9 @@ async function testUpstreamChannelKey(channelKey, key, options = {}) {
     return { ok: false, pass: false, error: '所选模型不属于当前渠道', status: null };
   }
 
+  if (capability(ch, model) !== 'chat') {
+    return { ok: false, pass: false, error: '工具模型不执行聊天测试，避免产生费用。请通过 /v1/mcp 调用。', status: null };
+  }
   const realModel = stripModelPrefix(model, channelKey);
   const format = ch.format || '';
   const baseUrl = ch.base_url.replace(/\/+$/, '');
@@ -1343,7 +1355,7 @@ ${normalizedUrl}`;
         ? { key_proxies: existingChannel.key_proxies } : {}),
       ...(existingChannel.proxy_url ? { proxy_url: existingChannel.proxy_url } : {}),
       enabled: enabled !== false,
-      models: models || [],
+      models: format?.startsWith('search-') && !models?.length ? [`[${channelKey}]web`] : models || [],
     });
 
     if (isRename) {

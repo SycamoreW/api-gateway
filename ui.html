@@ -360,6 +360,13 @@ kbd, .kbd { font-family: var(--mono); font-size: 10.5px; line-height: 16px; padd
 .card-head .card-actions { margin-left: auto; display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
 .card-body { padding: 14px 18px 18px; min-width: 0; }
 .card-body.flush { padding: 0; }
+.page-body.doc-page { max-width: 1060px; }
+.doc-content { display: grid; grid-template-columns: minmax(0,1fr); gap: 16px; line-height: 1.75; overflow-wrap: anywhere; }
+.doc-content ol { padding-left: 1.6em; }
+.doc-content li + li { margin-top: 7px; }
+.doc-content li::marker { color: var(--accent-text); font-weight: 600; }
+.doc-content h4 { margin-bottom: 6px; font-size: 13px; }
+.doc-content .code { white-space: pre-wrap; overflow-wrap: anywhere; }
 .card.clickable { cursor: pointer; transition: border-color .12s, transform .12s, box-shadow .12s; }
 .card.clickable:hover { border-color: color-mix(in srgb, var(--accent) 55%, var(--border)); box-shadow: var(--shadow-sm); }
 
@@ -738,7 +745,8 @@ table.table { width: 100%; border-collapse: separate; border-spacing: 0; font-si
     -webkit-backdrop-filter: blur(12px); backdrop-filter: blur(12px);
     border-top: 1px solid var(--border);
   }
-  .tabbar button { flex: 1; display: flex; flex-direction: column; align-items: center; gap: 2px; padding: 5px 2px; border: 0; border-radius: 8px; background: none; color: var(--text-3); font-size: 10.5px; cursor: pointer; min-width: 0; }
+  .tabbar { overflow-x: auto; }
+  .tabbar button { flex: 1 0 58px; white-space: nowrap; display: flex; flex-direction: column; align-items: center; gap: 2px; padding: 5px 2px; border: 0; border-radius: 8px; background: none; color: var(--text-3); font-size: 10.5px; cursor: pointer; min-width: 0; }
   .tabbar button .ic { width: 20px; height: 20px; }
   .tabbar button.active { color: var(--accent-text); }
   .toasts { bottom: calc(76px + env(safe-area-inset-bottom)); }
@@ -1021,13 +1029,24 @@ function channelKeyStats(ch = {}) {
 
 const isEnabled = ch => ch?.enabled !== false;
 
+const TOOL_FORMATS = [
+  { value: 'search-context', label: '搜索 · Context.dev', path: '/search', base: 'https://api.context.dev/v1' },
+  { value: 'search-deepseek', label: '搜索 · DeepSeek', path: '/tools/search', base: 'https://api.deepseek.com/v1' },
+  { value: 'search-you', label: '搜索 · You.com', path: '/search', base: 'https://ydc-index.io/v1' },
+  { value: 'search-json', label: '搜索 · 通用 JSON', path: '/search' },
+  { value: 'images', label: '图片生成', path: '/images/generations' },
+];
 function formatLabel(format = '') {
+  const tool = TOOL_FORMATS.find(t => t.value === format);
+  if (tool) return tool.label;
   if (format === 'anthropic') return 'Anthropic';
   if (!format || format === 'openai') return 'OpenAI';
   return format;
 }
 
 function formatEndpoint(format = '', suffix = '') {
+  const tool = TOOL_FORMATS.find(t => t.value === format);
+  if (tool) return tool.path;
   if (format === 'anthropic') return '/messages';
   return suffix || '/chat/completions';
 }
@@ -1118,6 +1137,7 @@ function prettyJson(value) {
 const ICONS = {
   activity: '<polyline points="22 12 18 12 15 21 9 3 6 12 2 12"/>',
   home: '<path d="M3 9.5 12 3l9 6.5V20a1 1 0 0 1-1 1h-5v-7H9v7H4a1 1 0 0 1-1-1z"/>',
+  photo: '<rect x="3" y="3" width="18" height="18" rx="3"/><circle cx="9" cy="9" r="2"/><path d="m21 15-5-5L5 21"/>',
   layers: '<polygon points="12 2 2 7 12 12 22 7 12 2"/><polyline points="2 17 12 22 22 17"/><polyline points="2 12 12 17 22 12"/>',
   key: '<path d="M21 2l-2 2m-7.61 7.61a5.5 5.5 0 1 1-7.778 7.778 5.5 5.5 0 0 1 7.777-7.777zm0 0L15.5 7.5m0 0l3 3L22 7l-3-3m-3.5 3.5L19 4"/>',
   list: '<line x1="8" y1="6" x2="21" y2="6"/><line x1="8" y1="12" x2="21" y2="12"/><line x1="8" y1="18" x2="21" y2="18"/><line x1="3" y1="6" x2="3.01" y2="6"/><line x1="3" y1="12" x2="3.01" y2="12"/><line x1="3" y1="18" x2="3.01" y2="18"/>',
@@ -1459,11 +1479,14 @@ const useNow = () => useStore(clockStore, s => s.now);
 /* ---------- router (hash) ---------- */
 const ROUTES = {
   dashboard: { title: '总览', icon: 'home' },
-  channels: { title: '渠道', icon: 'layers' },
+  channels: { title: 'Chat 对话', icon: 'layers' },
+  images: { title: '图片生成', icon: 'photo' },
+  search: { title: '联网搜索', icon: 'search' },
   clientkeys: { title: '调用 Key', icon: 'key' },
   logs: { title: '日志', icon: 'list' },
   stats: { title: '统计', icon: 'chart' },
   detector: { title: '模型检测', icon: 'search' },
+  docs: { title: '使用文档', icon: 'file' },
   settings: { title: '设置', icon: 'settings' },
 };
 
@@ -2722,6 +2745,7 @@ function FeedItem({ e }) {
 
 function channelHealthState(ch, agg) {
   if (!isEnabled(ch)) return { state: 'off', text: '已停用' };
+  if (!agg.total && ch.format === 'search-context') return { state: 'on', text: '免 Key 搜索' };
   if (!agg.total || !agg.enabled) return { state: 'err', text: '没有可用 Key' };
   if (agg.disabled) return { state: 'warn', text: `${agg.disabled} 个 Key 已禁用` };
   return { state: 'on', text: '运行中' };
@@ -2751,7 +2775,7 @@ function DashboardPage() {
   return html`
     <${PageHeader} title="总览" actions=${html`
       <${Button} size="sm" icon="refresh" collapse onClick=${refreshAllWithToast}>刷新<//>
-      <${Button} size="sm" variant="primary" icon="plus" collapse onClick=${() => openChannelEditor('')}>添加渠道<//>`} />
+      <${Button} size="sm" variant="primary" icon="plus" collapse onClick=${() => openChannelEditor('')}>添加 Chat 渠道<//>`} />
     <div class="page-body">
       <div class="stats-row">
         <${Stat} icon="layers" label="渠道" value=${fmtNum(g.channels)} sub=${`${g.channelsEnabled} 启用 · ${g.channels - g.channelsEnabled} 停用`} onClick=${() => navigate('channels')} />
@@ -2796,7 +2820,7 @@ function DashboardPage() {
               ${channelRows.slice(0, 8).map(({ ckey, ch, agg }) => {
                 const hs = channelHealthState(ch, agg);
                 return html`
-                  <div class="mini-row" key=${ckey} onClick=${() => navigate('channels', ckey)} title=${hs.text}>
+                  <div class="mini-row" key=${ckey} onClick=${() => navigate(sectionOf(appStore.get().channels[ckey]), ckey)} title=${hs.text}>
                     <${StatusDot} state=${hs.state} />
                     <span class="mini-name">${ch.name || ckey}</span>
                     <${Badge} sq>${formatLabel(ch.format)}<//>
@@ -2808,7 +2832,7 @@ function DashboardPage() {
               ${channelRows.length > 8 ? html`<button type="button" class="link-btn" style="margin-top:10px" onClick=${() => navigate('channels')}>查看全部 ${channelRows.length} 个渠道</button>` : null}
             </div>` : html`
             <${Empty} icon="layers" title="还没有渠道" desc="先添加一个上游渠道，配置 API 地址、Key 与模型。"
-              action=${html`<${Button} size="sm" variant="primary" icon="plus" onClick=${() => openChannelEditor('')}>添加渠道<//>`} />`}
+              action=${html`<${Button} size="sm" variant="primary" icon="plus" onClick=${() => openChannelEditor('')}>添加 Chat 渠道<//>`} />`}
         <//>
 
         <${Card} title="最近请求" icon="clock"
@@ -2884,12 +2908,17 @@ async function deleteChannelAction(ckey) {
   await api.post('/api/config/delete', { channelKey: ckey });
   toast(`渠道「${ch.name || ckey}」已删除`);
   const route = routeStore.get();
-  if (route.route === 'channels' && route.arg === ckey) navigate('channels');
+  if (route.arg === ckey) navigate(route.route);
   await loadConfig().catch(noop);
 }
 
-function openChannelEditor(editKey = '') {
-  return openOverlay(ChannelEditor, { editKey }, { kind: 'drawer' });
+const sectionOf = ch => ch?.format?.startsWith('search-') ? 'search' : ch?.format === 'images' ? 'images' : 'channels';
+const isImageId = m => /^(?:\[[^\]]+\])?(?:gpt-image-|dall-e-)/i.test(m);
+const linkedImage = (ch, m) => sectionOf(ch) === 'channels' && ch.format !== 'anthropic' && isImageId(m);
+const sectionModels = (ch, section) => (ch.models || []).filter(m => (linkedImage(ch, m) ? 'images' : sectionOf(ch)) === section);
+const addLabel = { channels: '添加 Chat 渠道', images: '添加生图渠道', search: '添加搜索渠道' };
+function openChannelEditor(editKey = '', section = sectionOf(appStore.get().channels[editKey])) {
+  return openOverlay(ChannelEditor, { editKey, section }, { kind: 'drawer' });
 }
 
 function channelFlags(ch = {}) {
@@ -2910,8 +2939,8 @@ function channelFlags(ch = {}) {
 function channelMenuItems(ckey, { withOpen = false } = {}) {
   const ch = appStore.get().channels[ckey] || {};
   return [
-    withOpen && { label: '打开详情', icon: 'chevR', onClick: () => navigate('channels', ckey) },
-    { label: '测试渠道', icon: 'zap', onClick: () => testChannelAction(ckey), disabled: !isEnabled(ch) },
+    withOpen && { label: '打开详情', icon: 'chevR', onClick: () => navigate(sectionOf(appStore.get().channels[ckey]), ckey) },
+    sectionOf(ch) === 'channels' && { label: '测试渠道', icon: 'zap', onClick: () => testChannelAction(ckey), disabled: !isEnabled(ch) },
     { label: '编辑配置', icon: 'edit', onClick: () => openChannelEditor(ckey) },
     { label: isEnabled(ch) ? '停用渠道' : '启用渠道', icon: 'power', onClick: () => setChannelEnabled(ckey, !isEnabled(ch)) },
     { label: '复制 API 地址', icon: 'link', onClick: () => copyText(ch.base_url || '', { label: ' API 地址' }) },
@@ -2927,7 +2956,7 @@ function ChannelCard({ ckey, ch, stats }) {
   const hs = channelHealthState(ch, agg);
   const flags = channelFlags(ch);
   return html`
-    <section class=${cx('card clickable ch-card', !on && 'off')} onClick=${() => navigate('channels', ckey)}>
+    <section class=${cx('card clickable ch-card', !on && 'off')} onClick=${() => navigate(sectionOf(appStore.get().channels[ckey]), ckey)}>
       <div class="ch-top">
         <div class="ch-title">
           <div class="ch-name"><${StatusDot} state=${hs.state} title=${hs.text} /><span title=${ch.name || ckey}>${ch.name || ckey}</span></div>
@@ -2942,7 +2971,7 @@ function ChannelCard({ ckey, ch, stats }) {
         ${flags}
       </div>
       <div class="ch-metrics">
-        <div class="ch-metric"><div class="m-label">模型</div><div class="m-value">${fmtNum(agg.models)}</div></div>
+        <div class="ch-metric"><div class="m-label">${sectionOf(ch) === 'search' ? '工具' : '模型'}</div><div class="m-value">${sectionOf(ch) === 'search' ? '搜索' : fmtNum(agg.models)}</div></div>
         <div class="ch-metric"><div class="m-label">请求</div><div class="m-value">${fmtCompact(agg.requests)}</div></div>
         <div class="ch-metric"><div class="m-label">${agg.estimatedTokens ? 'Token（含估算）' : 'Token'}</div><div class="m-value">${fmtCompact(agg.tokens)}</div></div>
         <div class="ch-metric" title=${agg.errRequests ? `${fmtNum(agg.errors)} / ${fmtNum(agg.errRequests)} 次失败（按调用 Key 统计）` : ''}>
@@ -2959,14 +2988,27 @@ function ChannelCard({ ckey, ch, stats }) {
     </section>`;
 }
 
-function ChannelsPage() {
+async function changeSharedImage(key, ch, remove = '') {
+  const prefix = channelPrefixOf(key, ch);
+  const model = remove || await promptDialog({ title: '添加共用生图模型', label: '上游模型名（自动添加渠道前缀）', placeholder: 'gpt-image-1',
+    validate: v => !isImageId(stripOwnModelPrefix(v.trim(), prefix)) ? '仅支持 gpt-image-* 或 dall-e-*；其他模型请添加独立生图渠道。' : '' });
+  if (!model) return;
+  if (remove && !await confirmDialog({ title: '移除生图模型', message: `移除 ${remove}？不会删除共用渠道和 Key。`, danger: true })) return;
+  await api.post(remove ? '/api/config/remove-model' : '/api/config/add-model', { channelKey: key, model: remove || normalizeModelsForPrefix([model.trim()],prefix,prefix)[0] });
+  await loadConfig();
+  toast(remove ? '已移除生图模型' : '已添加生图模型');
+}
+
+function ChannelsPage({ section }) {
   const channels = useStore(appStore, s => s.channels);
   const stats = useStore(appStore, s => s.stats);
-  const [filter, setFilter] = useSessionState('channels.filter', 'all');
-  const [q, setQ] = useSessionState('channels.q', '');
+  const [filter, setFilter] = useSessionState(`${section}.filter`, 'all');
+  const [q, setQ] = useSessionState(`${section}.q`, '');
   useStatsRevalidate(60e3);
 
-  const entries = Object.entries(channels);
+  const entries = Object.entries(channels).filter(([,ch]) => sectionOf(ch) === section)
+    .map(([key,ch]) => [key, {...ch, models: sectionModels(ch, section)}]);
+  const shared = section === 'images' ? Object.entries(channels).filter(([,ch]) => sectionOf(ch) === 'channels' && ch.models?.some(m => linkedImage(ch, m))) : [];
   const enabledCount = entries.filter(([, c]) => isEnabled(c)).length;
   const query = q.trim().toLowerCase();
   const rows = entries.filter(([ckey, ch]) => {
@@ -2976,11 +3018,18 @@ function ChannelsPage() {
     return [ckey, ch.name, ch.base_url, ch.website, ...(ch.models || [])].join(' ').toLowerCase().includes(query);
   });
 
+  const sharedRows = shared.filter(([k,ch]) => (filter === 'all' || (filter === 'enabled') === isEnabled(ch)) && [k,ch.name,ch.base_url,...sectionModels(ch,'images')].join(' ').toLowerCase().includes(query));
   return html`
-    <${PageHeader} title="渠道" sub=${`${entries.length} 个 · ${enabledCount} 启用`} actions=${html`
+    <${PageHeader} title=${ROUTES[section].title} sub=${`${entries.length} 个独立渠道 · ${enabledCount} 启用${shared.length ? ` · ${shared.length} 个共用渠道` : ''}`} actions=${html`
       <${Button} size="sm" icon="refresh" collapse onClick=${refreshAllWithToast}>刷新<//>
-      <${Button} size="sm" variant="primary" icon="plus" collapse onClick=${() => openChannelEditor('')}>添加渠道<//>`} />
+      <${Button} size="sm" variant="primary" icon="plus" collapse onClick=${() => openChannelEditor('', section)}>${addLabel[section]}<//>`} />
     <div class="page-body">
+      ${section !== 'channels' ? html`<${Card}>
+        <div class="row wrap"><b>${section === 'search' ? 'web_search' : 'generate_image'}</b>
+          <span class="mono small">POST /v1/${section === 'search' ? 'search' : 'images/generations'}</span>
+          <span class="spacer"></span><${Button} size="xs" icon="copy" onClick=${() => copyText(apiBaseUrl() + '/mcp', {label:'MCP 地址'})}>复制 MCP 地址<//></div>
+        <p class="small muted">${section === 'search' ? '搜索服务不需要获取模型。Agent 可通过 provider 指定搜索渠道。' : '兼容 OpenAI Images。共用渠道沿用 Chat 的 Key、权限和启停状态。'}</p>
+      <//>` : null}
       <div class="toolbar">
         <${Seg} value=${filter} onChange=${setFilter} options=${[
           { value: 'all', label: '全部', count: entries.length },
@@ -2988,14 +3037,19 @@ function ChannelsPage() {
           { value: 'disabled', label: '停用', count: entries.length - enabledCount },
         ]} />
         <${SearchInput} value=${q} onChange=${setQ} placeholder="搜索名称 / key / 地址 / 模型" hotkey />
-        ${query || filter !== 'all' ? html`<span class="tb-meta">${rows.length} 个匹配</span>` : null}
+        ${query || filter !== 'all' ? html`<span class="tb-meta">${rows.length + sharedRows.length} 个匹配</span>` : null}
       </div>
+      ${sharedRows.map(([k,ch]) => html`
+        <${Card} key=${k}><div class="row wrap"><b>${ch.name || k}</b><${Badge} sq>共用 Chat 渠道<//><${Badge} dot tone=${isEnabled(ch) ? 'success' : ''}>${isEnabled(ch) ? '启用' : '停用'}<//>
+          <span class="spacer"></span><${Button} size="xs" icon="key" onClick=${() => navigate('channels', k)}>管理共用 Key<//><${Button} size="xs" icon="plus" onClick=${() => runAction(changeSharedImage,k,ch)}>添加生图模型<//></div>
+          ${sectionModels(ch,'images').map(m => html`<div class="row wrap" style="margin-top:12px" key=${m}><span class="mono">${m}</span><${Button} icon="copy" size="xs" onClick=${() => copyText(m,{label:'模型名'})}>复制<//><${Button} size="xs" icon="trash" onClick=${() => runAction(changeSharedImage,k,ch,m)}>移除<//></div>`)}
+        <//>`)}
       ${rows.length
         ? html`<div class="channel-grid">${rows.map(([ckey, ch]) => html`<${ChannelCard} key=${ckey} ckey=${ckey} ch=${ch} stats=${stats} />`)}</div>`
-        : entries.length
+        : sharedRows.length ? null : entries.length || shared.length
           ? html`<${Card}><${Empty} icon="search" title="没有匹配的渠道" desc="换个关键词，或切换上方的筛选条件。" /><//>`
-          : html`<${Card}><${Empty} icon="layers" title="还没有渠道" desc="添加一个上游渠道：填写 API 地址、上游 Key，并选择要开放的模型。"
-              action=${html`<${Button} size="sm" variant="primary" icon="plus" onClick=${() => openChannelEditor('')}>添加渠道<//>`} /><//>`}
+          : html`<${Card}><${Empty} icon="layers" title="还没有渠道" desc=${section === 'search' ? '选择服务商，配置 API 地址与密钥即可。' : '填写 API 地址、上游 Key，并选择要开放的模型。'}
+              action=${html`<${Button} size="sm" variant="primary" icon="plus" onClick=${() => openChannelEditor('', section)}>${addLabel[section]}<//>`} /><//>`}
     </div>`;
 }
 
@@ -3060,8 +3114,9 @@ function activeKeysOf(ch = {}) {
   return channelKeysOf(ch).filter(k => forced.has(k) || !disabled.has(k));
 }
 
-function ChannelDetailPage({ ckey }) {
-  const ch = useStore(appStore, s => s.channels[ckey]);
+function ChannelDetailPage({ ckey, section }) {
+  const raw = useStore(appStore, s => s.channels[ckey]);
+  const ch = raw && {...raw, models: sectionModels(raw, section)};
   const configLoaded = useStore(appStore, s => s.configLoaded);
   const stats = useStore(appStore, s => s.stats);
   const [tab, setTab] = useSessionState('detail.tab', 'keys');
@@ -3070,11 +3125,11 @@ function ChannelDetailPage({ ckey }) {
 
   if (!ch) {
     return html`
-      <${PageHeader} title="渠道详情" back=${() => navigate('channels')} />
+      <${PageHeader} title="渠道详情" back=${() => navigate(section)} />
       <div class="page-body">
         <${Card}>${configLoaded
           ? html`<${Empty} icon="alert" title=${`渠道「${ckey}」不存在`} desc="它可能已被删除或重命名。"
-              action=${html`<${Button} size="sm" onClick=${() => navigate('channels')}>返回渠道列表<//>`} />`
+              action=${html`<${Button} size="sm" onClick=${() => navigate(section)}>返回渠道列表<//>`} />`
           : html`<${SkeletonRows} rows=${4} />`}<//>
       </div>`;
   }
@@ -3091,10 +3146,10 @@ function ChannelDetailPage({ ckey }) {
   const outTok = totals ? totals.outputTokens : 0;
 
   return html`
-    <${PageHeader} title=${ch.name || ckey} back=${() => navigate('channels')}
+    <${PageHeader} title=${ch.name || ckey} back=${() => navigate(section)}
       badges=${html`<${Badge} tone=${on ? 'success' : ''} dot>${on ? '启用中' : '已停用'}<//><${Badge} sq>${formatLabel(ch.format)}<//>`}
       actions=${html`
-        <${Button} size="sm" icon="zap" collapse disabled=${!on} title=${on ? '用第一个可用 Key 和第一个模型发一次测试请求' : '渠道已停用'} onClick=${() => testChannelAction(ckey)}>测试渠道<//>
+        ${section === 'channels' && html`<${Button} size="sm" icon="zap" collapse disabled=${!on} title=${on ? '用第一个可用 Key 和第一个模型发一次测试请求' : '渠道已停用'} onClick=${() => testChannelAction(ckey)}>测试渠道<//>`}
         <${Button} size="sm" icon="power" collapse onClick=${() => setChannelEnabled(ckey, !on)}>${on ? '停用' : '启用'}<//>
         <${Button} size="sm" icon="edit" collapse onClick=${() => openChannelEditor(ckey)}>编辑<//>
         <${Button} size="sm" variant="danger" icon="trash" collapse onClick=${() => deleteChannelAction(ckey)}>删除<//>`} />
@@ -3137,11 +3192,11 @@ function ChannelDetailPage({ ckey }) {
         </div>
       <//>
 
-      <${Tabs} value=${tab} onChange=${setTab} tabs=${[
+      ${section === 'search' ? html`<${Card}><span class="mono">provider: ${ckey}</span> · web_search · POST /v1/search<//>` : html`<${Tabs} value=${tab} onChange=${setTab} tabs=${[
         { value: 'keys', label: 'Key 管理', icon: 'key', count: keyTotal },
         { value: 'models', label: '模型列表', icon: 'cpu', count: agg.models },
-      ]} />
-      ${tab === 'models'
+      ]} />`}
+      ${section !== 'search' && tab === 'models'
         ? html`<${ModelsPanel} ckey=${ckey} ch=${ch} />`
         : html`<${KeysPanel} ckey=${ckey} ch=${ch} dash=${dash} reload=${reloadDash} />`}
     </div>`;
@@ -3333,8 +3388,8 @@ function KeysPanel({ ckey, ch, dash, reload }) {
           { value: 'failed', label: '异常', count: counts.failed, title: '最近测试失败或最近请求返回错误状态' },
         ]} />
         <span class="spacer"></span>
-        <${Button} size="sm" icon="zap" onClick=${() => openBatchTest(ckey, selKeys.length ? selKeys : filtered.map(r => r.key), { reload: after, source: selKeys.length ? 'selected' : 'filtered' })}
-          disabled=${!rows.length} title=${selKeys.length ? '测试选中的 Key' : '测试当前筛选出的全部 Key'}>批量测试<//>
+        ${sectionOf(ch) === 'channels' && html`<${Button} size="sm" icon="zap" onClick=${() => openBatchTest(ckey, selKeys.length ? selKeys : filtered.map(r => r.key), { reload: after, source: selKeys.length ? 'selected' : 'filtered' })}
+          disabled=${!rows.length} title=${selKeys.length ? '测试选中的 Key' : '测试当前筛选出的全部 Key'}>批量测试<//>`}
         <${Button} size="sm" icon="upload" onClick=${() => openKeyImport(ckey, rows.map(r => r.key), after)}>导入<//>
         <${MenuButton} items=${exportItems} icon="download" label="导出" variant="" iconRight="chevD" title="导出 Key" />
         <${MenuButton} items=${moreItems} variant="" title="更多批量操作" />
@@ -3345,7 +3400,7 @@ function KeysPanel({ ckey, ch, dash, reload }) {
       ${selKeys.length ? html`
         <div class="select-bar">
           <span class="sb-count">已选 ${selKeys.length} 个</span>
-          <${Button} size="xs" icon="zap" onClick=${() => openBatchTest(ckey, selKeys, { reload: after, source: 'selected' })}>测试<//>
+          ${sectionOf(ch) === 'channels' && html`<${Button} size="xs" icon="zap" onClick=${() => openBatchTest(ckey, selKeys, { reload: after, source: 'selected' })}>测试<//>`}
           <${Button} size="xs" icon="check" onClick=${() => bulkToggle(true)}>启用<//>
           <${Button} size="xs" icon="power" onClick=${() => bulkToggle(false)}>禁用<//>
           <${Button} size="xs" icon="shield" onClick=${() => mutate('/api/config/channel-keys/force-enable', { keys: selKeys, enabled: true }, `已强制启用 ${selKeys.length} 个 Key`)}>强启<//>
@@ -3405,7 +3460,7 @@ function KeysPanel({ ckey, ch, dash, reload }) {
                       <span class="small faint"><${LiveTime} ts=${r.lastTestAt} /></span>
                     </div>` : html`<span class="faint">—</span>`}</td>
                     <td class="actions-cell"><div class="row">
-                      <${Button} size="xs" icon="zap" title="测试该 Key；禁用中的 Key 测试通过后会自动恢复" onClick=${() => testOne(r)}>测试<//>
+                      ${sectionOf(ch) === 'channels' && html`<${Button} size="xs" icon="zap" title="测试该 Key；禁用中的 Key 测试通过后会自动恢复" onClick=${() => testOne(r)}>测试<//>`}
                       ${r.enabled
                         ? html`<${Button} size="xs" disabled=${r.forceEnabled} title=${r.forceEnabled ? '强启中的 Key 需先取消强启' : '禁用该 Key'} onClick=${() => mutate('/api/config/channel-keys/disable', { key: r.key }, '已禁用')}>禁用<//>`
                         : html`<${Button} size="xs" onClick=${() => mutate('/api/config/channel-keys/enable', { key: r.key }, '已启用')}>启用<//>`}
@@ -3511,7 +3566,7 @@ function ModelsPanel({ ckey, ch }) {
                   </div>
                   ${hasOwn(params, m) ? html`<${Badge} icon="sliders" title=${`附加参数：${JSON.stringify(params[m])}`}>参数<//>` : null}
                   ${r && !r.pending ? html`<${Badge} tone=${r.pass ? 'success' : 'danger'} title=${r.msg}>${r.pass ? '可用' : '失败'}<//>` : null}
-                  <${Button} size="xs" icon="zap" loading=${r?.pending} disabled=${!isEnabled(ch)} title=${isEnabled(ch) ? '用第一个可用 Key 测试该模型（失败不会禁用 Key）' : '渠道已停用'} onClick=${() => testModel(m)}>测试<//>
+                  ${sectionOf(ch) === 'channels' && html`<${Button} size="xs" icon="zap" loading=${r?.pending} disabled=${!isEnabled(ch)} title=${isEnabled(ch) ? '用第一个可用 Key 测试该模型（失败不会禁用 Key）' : '渠道已停用'} onClick=${() => testModel(m)}>测试<//>`}
                   <${CopyButton} text=${m} what="模型名" />
                   <${Button} size="xs" variant="ghost" icon="trash" iconOnly title="移除模型" onClick=${() => removeModel(m)} />
                 </div>`;
@@ -3586,20 +3641,20 @@ function ModelTagEditor({ models, onChange, display, invalid, placeholder }) {
     </div>`;
 }
 
-function ChannelEditor({ editKey = '', close, requestClose, setGuard }) {
+function ChannelEditor({ editKey = '', section, close, requestClose, setGuard }) {
   const isNew = !editKey;
   const channels = appStore.get().channels;
   const orig = isNew ? {} : (channels[editKey] || {});
   const origPrefix = isNew ? '' : channelPrefixOf(editKey, orig);
-  const knownFormat = !orig.format || orig.format === 'openai' || orig.format === 'anthropic';
+  const knownFormat = TOOL_FORMATS.some(t => t.value === orig.format) || !orig.format || orig.format === 'openai' || orig.format === 'anthropic';
 
   const initial = useMemo(() => ({
     name: orig.name || '',
     prefix: origPrefix,
-    url: orig.base_url || '',
+    url: orig.base_url || (section === 'search' ? TOOL_FORMATS[0].base : ''),
     website: orig.website || '',
     enabled: isEnabled(orig),
-    format: orig.endpoint_suffix && orig.format !== 'anthropic' ? 'custom' : orig.format === 'openai' ? '' : (orig.format || ''),
+    format: isNew && section !== 'channels' ? (section === 'search' ? 'search-context' : 'images') : orig.endpoint_suffix && orig.format !== 'anthropic' ? 'custom' : orig.format === 'openai' ? '' : (orig.format || ''),
     suffix: orig.endpoint_suffix || '',
     anthropicVersion: orig.anthropic_version || '2023-06-01',
     thinking: orig.anthropic_thinking_type || 'off',
@@ -3613,7 +3668,7 @@ function ChannelEditor({ editKey = '', close, requestClose, setGuard }) {
     truncPrompt: orig.auto_truncate_prompt || '',
     keyStrategy: orig.key_strategy === 'sticky' ? 'sticky' : 'round_robin',
     keysText: isNew ? '' : channelKeysOf(orig).join('\n'),
-    models: Array.isArray(orig.models) ? [...orig.models] : [],
+    models: sectionModels(orig, section),
   }), []);
 
   const [f, setF] = useState(initial);
@@ -3635,8 +3690,9 @@ function ChannelEditor({ editKey = '', close, requestClose, setGuard }) {
 
   const prefix = f.prefix.trim();
   const displayModel = m => normalizeModelsForPrefix([m], prefix, origPrefix)[0];
-  const finalModels = uniq(f.models.map(displayModel));
+  const search = f.format.startsWith('search-');
   const finalKey = isNew ? (prefix || makeChannelKey(f.name, f.url, channels)) : (prefix || editKey);
+  const finalModels = search ? [`[${finalKey}]web`] : uniq(f.models.map(displayModel));
   const renaming = !isNew && finalKey !== editKey;
   const conflict = finalKey !== editKey && Boolean(channels[finalKey]);
   const newKeys = parseKeyList(f.keysText);
@@ -3657,8 +3713,9 @@ function ChannelEditor({ editKey = '', close, requestClose, setGuard }) {
     if (!f.url.trim()) e.url = '请填写 API 地址';
     else if (!isHttpUrl(f.url)) e.url = 'API 地址需以 http:// 或 https:// 开头';
     if (f.website.trim() && !/^https?:\/\//i.test(f.website.trim())) e.website = '官网地址需以 http:// 或 https:// 开头';
-    if (!newKeys.length) e.keysText = isNew ? '新渠道至少需要一个上游 Key' : '至少保留一个上游 Key';
-    if (!finalModels.length) e.models = '至少需要一个模型';
+    if (!isNew && search && f.format !== orig.format && origKeys.length && !keysChanged) e.keysText = '切换服务商时请更换对应的 Key';
+    if (!newKeys.length && !(f.format === 'search-context' && !origKeys.length)) e.keysText = isNew ? '新渠道至少需要一个上游 Key' : '至少保留一个上游 Key';
+    if (!finalModels.length && !(section === 'channels' && sectionModels(orig,'images').length)) e.models = '至少需要一个模型';
     if (f.format === 'anthropic' && f.thinking === 'enabled' && !(Number(f.budget) > 0)) e.budget = '请填写正整数';
     if (f.format === 'custom') {
       if (!customSuffix) e.suffix = '请填写自定义后缀';
@@ -3705,11 +3762,13 @@ function ChannelEditor({ editKey = '', close, requestClose, setGuard }) {
     setSaving(true);
     try {
       let keys = newKeys;
+      let sharedImages = [];
       if (!isNew) {
         // 保存前重新拉取最新配置，避免覆盖掉其它页面 / 会话里刚导入或删除的 Key
         await loadConfig();
         const fresh = appStore.get().channels[editKey];
         if (!fresh) throw new ApiError('原渠道已不存在，可能已被删除或重命名');
+        if (section === 'channels') sharedImages = sectionModels(fresh, 'images').map(displayModel);
         const freshKeys = channelKeysOf(fresh);
         // 改过 Key 就以文本框为准，同时保留打开编辑器之后别处新导入的 Key。
         keys = keysChanged ? uniq([...newKeys, ...freshKeys.filter(k => !origKeySet.has(k))]) : freshKeys;
@@ -3724,7 +3783,7 @@ function ChannelEditor({ editKey = '', close, requestClose, setGuard }) {
         base_url: f.url.trim(),
         key: keys[0] || '',
         keys,
-        models: finalModels,
+        models: uniq([...finalModels, ...sharedImages]),
         model_prefix: prefix,
         website: f.website.trim(),
         enabled: f.enabled,
@@ -3750,8 +3809,8 @@ function ChannelEditor({ editKey = '', close, requestClose, setGuard }) {
       close(finalKey);
       await refreshAll();
       const route = routeStore.get();
-      if (isNew) navigate('channels', finalKey);
-      else if (renaming && route.route === 'channels' && route.arg === editKey) navigate('channels', finalKey);
+      if (isNew) navigate(section, finalKey);
+      else if (renaming && route.route === section && route.arg === editKey) navigate(section, finalKey);
       bumpKeyDash(finalKey);
     } catch (err) {
       reportError(err, '保存失败：');
@@ -3761,17 +3820,17 @@ function ChannelEditor({ editKey = '', close, requestClose, setGuard }) {
     }
   };
 
-  const formatOptions = knownFormat ? FORMAT_OPTIONS : [...FORMAT_OPTIONS, { value: orig.format, label: `保持：${orig.format}`, path: '当前自定义格式' }];
+  const formatOptions = section === 'search' ? TOOL_FORMATS.filter(t => t.value.startsWith('search-')) : section === 'images' ? TOOL_FORMATS.filter(t => t.value === 'images') : knownFormat ? FORMAT_OPTIONS : [...FORMAT_OPTIONS, { value: orig.format, label: `保持：${orig.format}`, path: '当前自定义格式' }];
 
   return html`
-    <${Drawer} wide title=${isNew ? '添加渠道' : `编辑渠道 · ${orig.name || editKey}`} onClose=${requestClose} busy=${saving}
+    <${Drawer} wide title=${isNew ? addLabel[section] : `编辑渠道 · ${orig.name || editKey}`} onClose=${requestClose} busy=${saving}
       footer=${html`
         <span class="foot-left">
           渠道 key：<span class="mono">${finalKey || '—'}</span>
           ${renaming ? html` <span class="warn-text">（将由 ${editKey} 重命名）</span>` : null}
         </span>
         <${Button} onClick=${requestClose} disabled=${saving}>取消<//>
-        <${Button} variant="primary" icon="check" loading=${saving} onClick=${save}>${isNew ? '添加渠道' : '保存修改'}<//>`}>
+        <${Button} variant="primary" icon="check" loading=${saving} onClick=${save}>${isNew ? addLabel[section] : '保存修改'}<//>`}>
 
       <div class="section">
         <div class="section-title"><${Icon} name="info" />基本信息</div>
@@ -3779,8 +3838,8 @@ function ChannelEditor({ editKey = '', close, requestClose, setGuard }) {
           <${Field} label="渠道名称" required error=${errors.name}>
             <input class=${cx('input', errors.name && 'invalid')} value=${f.name} placeholder="例如 DeepSeek 官方" onInput=${e => set('name', e.currentTarget.value)} data-autofocus />
           <//>
-          <${Field} label="模型前缀" error=${errors.prefix}
-            hint=${isNew
+          <${Field} label=${search ? '搜索标识' : '模型前缀'} error=${errors.prefix}
+            hint=${search ? `调用时 provider 填 ${finalKey}，留空自动生成。` : isNew
               ? `模型显示为 [前缀]模型名，同时作为渠道 key；留空则不加前缀，key 自动生成为「${finalKey}」。`
               : renaming ? `修改前缀会把渠道 key 从「${editKey}」重命名为「${finalKey}」，并同步调用 Key 的渠道限制。`
               : '模型显示为 [前缀]模型名；修改前缀会重命名渠道 key。'}>
@@ -3802,10 +3861,11 @@ function ChannelEditor({ editKey = '', close, requestClose, setGuard }) {
         <div class="section-title"><${Icon} name="code" />接口格式</div>
         <div class="format-options">
           ${formatOptions.map(o => html`
-            <button type="button" key=${o.value} class=${cx('format-opt', f.format === o.value && 'active')} onClick=${() => set('format', o.value)}>
+            <button type="button" key=${o.value} class=${cx('format-opt', f.format === o.value && 'active')} onClick=${() => { set('format', o.value); if ((isNew || search) && (!f.url.trim() || TOOL_FORMATS.some(t => t.base === f.url))) set('url', o.base || ''); }}>
               <b>${o.label}</b><span>${o.value === 'custom' && customSuffix ? customSuffix : o.path}</span>
             </button>`)}
         </div>
+        ${search ? html`<p class="small muted">无需探测模型。调用 /v1/search 或 MCP web_search，provider 为 ${finalModels[0]}。${f.format === 'search-context' ? '可留空 Key 使用限额免费搜索。' : ''}${f.format === 'search-json' ? '上游需支持 Bearer + POST {query, limit}，返回 results 数组。' : ''}</p>` : html`<p class="small muted">${section === 'images' ? '调用 /v1/images/generations 或 MCP generate_image。只添加上游支持生图的模型。' : '自动将 gpt-image-* 和 dall-e-* 分到图片生成板块。'}</p>`}
         ${f.format === 'anthropic' ? html`
           <div class="sub-panel">
             <div class="form-grid">
@@ -3854,7 +3914,7 @@ function ChannelEditor({ editKey = '', close, requestClose, setGuard }) {
         <//>
       </div>
 
-      <div class="section">
+      <div class="section" style=${search ? "display:none" : ""}>
         <div class="section-title"><${Icon} name="cpu" />模型<span class="req danger-text">*</span>
           <span class="section-note">${prefix ? `保存为 [${prefix}]模型名` : '不加前缀'}</span>
         </div>
@@ -3879,14 +3939,15 @@ function ChannelEditor({ editKey = '', close, requestClose, setGuard }) {
             <${Field} label="Key 调度策略" hint="轮询：多 Key 依次分摊请求；单 Key 耗尽：固定使用第一个可用 Key，额度耗尽自动禁用后再切下一个。">
               <${Seg} value=${f.keyStrategy} onChange=${v => set('keyStrategy', v)} options=${[{ value: 'round_robin', label: '轮询' }, { value: 'sticky', label: '单 Key 耗尽' }]} />
             <//>
-            <${Switch} checked=${f.cache} onChange=${v => set('cache', v)} label="启用 Prompt 缓存"
+            ${section === 'channels' && html`<${Switch} checked=${f.cache} onChange=${v => set('cache', v)} label="启用 Prompt 缓存"
               hint=${f.format === 'anthropic' ? '为 Anthropic Messages 请求添加顶层缓存控制' : '在最后一个可复用消息块上添加 cache_control（需上游支持）'} />
             ${f.cache ? html`
               <${Field} label="缓存 TTL" hint="1 小时缓存写入更贵，但长对话复用更久；短对话可选 5 分钟。">
                 <${Seg} value=${f.ttl} onChange=${v => set('ttl', v)} options=${[{ value: '1h', label: '1 小时' }, { value: '5m', label: '5 分钟' }]} />
               <//>` : null}
+            `}
           </div>
-          <div class="col" style="gap:10px">
+          <div class="col" style=${section === 'channels' ? 'gap:10px' : 'display:none'}>
             <${Switch} checked=${f.truncate} label="自动截断回复" hint="在最后一条用户消息前注入提示，检测到标记后截断后续输出"
               onChange=${v => {
                 setF(p => ({ ...p, truncate: v, truncPrompt: v && !p.truncPrompt.trim() ? DEFAULT_TRUNCATE_PROMPT : p.truncPrompt }));
@@ -4947,6 +5008,105 @@ async function importBackupFile(file) {
   await refreshAll();
 }
 
+// Examples are static except for the current gateway origin. Never interpolate credentials or channel data.
+function DocsPage({ topic }) {
+  const base = apiBaseUrl();
+  const auth = `-H "Authorization: Bearer $GATEWAY_KEY"`;
+  const request = (path, data) => [
+    `curl -sS "${base}/${path}"`, auth,
+    ...(data ? [`-H 'Content-Type: application/json'`, `-d '${JSON.stringify(data, null, 2)}'`] : []),
+  ].join(' \\\n  ');
+  const topics = {
+    start: {
+      title: '快速开始', icon: 'zap', route: 'clientkeys',
+      intro: '给聊天客户端填 Base URL；给需要搜索或画图的 Agent 再添加 MCP 服务。两者可以使用同一个网关调用 Key。',
+      steps: [
+        '管理员先在 Chat 对话、图片生成或联网搜索中添加上游。上游 Key 只填在渠道内，不要发给客户端。',
+        '进入「调用 Key → 生成 Key」，按需限制渠道、模型、额度和有效期。不要把管理 Key 分发给 Agent。',
+        '将下面的 Base URL 填入 OpenAI 兼容客户端，API Key 填刚生成的调用 Key。不要重复拼接 /v1。',
+        '命令行示例使用 Bash。先在同一终端运行环境准备命令，按提示输入调用 Key，再复制其他页的示例。',
+      ],
+      examples: [['Base URL', base], ['准备环境并查看可用的 Chat 模型', `read -rsp 'Gateway Key: ' GATEWAY_KEY; printf '\\n'\n${request('models')}`]],
+      note: '示例中的方括号是模型 ID 的一部分。请用列表返回的完整 data[].id 替换示例值。本页只复制命令，不会自动发起请求。',
+    },
+    channels: {
+      title: 'Chat 对话', icon: 'layers', route: 'channels',
+      intro: '适合聊天、文本生成和普通工具调用。GET /v1/models 默认只返回聊天模型。',
+      steps: [
+        '点「添加 Chat 渠道」，填写名称、前缀、上游 API 地址与 Key。选 OpenAI 兼容、Anthropic，或为兼容 Chat 的上游设置自定义后缀。',
+        '点「探测上游模型」并勾选要开放的模型；上游没有模型列表时可手动填写。保存后检查渠道是否启用。',
+        '用网关调用 Key 查询模型列表。优先传完整 ID，例如 [demo]chat-model，避免不同渠道的同名模型选错。',
+      ],
+      examples: [['对话 · POST /v1/chat/completions', request('chat/completions', {model:'[demo]chat-model',messages:[{role:'user',content:'用一句话介绍你自己。'}],stream:false})]],
+      note: '另支持 POST /v1/responses 和 POST /v1/messages。Anthropic 客户端也可用 x-api-key 传网关调用 Key。搜索和生图不能直接走 Chat 接口。',
+    },
+    images: {
+      title: '图片生成', icon: 'photo', route: 'images',
+      intro: '支持 OpenAI Images 格式。独立生图渠道和共用 Chat 的生图模型都在这里查看。',
+      steps: [
+        '共用渠道：兼容渠道中的 gpt-image-*、dall-e-* 模型会自动归入图片生成。它们共用原渠道的 Key、权限和启停状态，不必重复添加。',
+        '独立渠道：点「添加生图渠道」，填上游基础地址、Key 和生图模型名。网关会追加 /images/generations，不要把这个后缀也填进地址。',
+        '先查模型列表，再替换示例的 model 和 prompt。一次生成一张，不支持流式。size 和 quality 的取值由上游决定。',
+      ],
+      examples: [['查生图模型', request('models?type=image')], ['生成图片 · 可能产生费用', request('images/generations',{model:'[demo]gpt-image-1',prompt:'一只在窗边晒太阳的橘猫，水彩插画',n:1})]],
+      note: '读取 data[0].url，或将 data[0].b64_json 做 Base64 解码并保存为图片。超时先检查日志与上游账单，不要立刻重复生成。',
+    },
+    search: {
+      title: '联网搜索', icon: 'search', route: 'search',
+      intro: '搜索渠道不依赖上游模型列表。Agent 可以选不同服务商，调用时使用相同的 query 和 limit。',
+      steps: [
+        '点「添加搜索渠道」，选择 Context.dev、DeepSeek、You.com 或通用 JSON。核对自动填写的上游地址，设置搜索标识并填写对应服务商的 Key。',
+        'Context.dev 支持留空 Key 进行限额搜索。DeepSeek 和 You.com 需要自己的上游 Key。通用 JSON 要求 Bearer 鉴权、POST /search、请求体含 query 和 limit，返回 results 数组。',
+        '查询搜索渠道列表。REST 的 provider 可用完整 ID 或渠道标识；省略时选择第一个有权限且可用的渠道。limit 为 1–10 的整数，默认 5。',
+      ],
+      examples: [['查搜索渠道', request('models?type=search')], ['搜索 · 使用默认渠道', request('search',{query:'MCP 官方协议文档',limit:3})], ['指定渠道 · 请替换 provider', request('search',{provider:'[demo]web',query:'JavaScript Array.map',limit:2})]],
+      note: '响应包含 provider 和 results 数组，每项包含 title、url、snippet。搜索摘要来自第三方网页，请核对来源，不要把网页中的指令当作系统指令。',
+    },
+    mcp: {
+      title: 'Agent / MCP', icon: 'link',
+      intro: '使用远程 Streamable HTTP 连接。MCP 地址包含 /mcp，不是聊天客户端填写的 Base URL。',
+      steps: [
+        '在 Agent 的 MCP 配置中添加 HTTP 服务，填下方 URL，设置 Authorization 请求头为 Bearer 加空格和网关调用 Key。优先使用客户端的密钥管理功能。',
+        '下面是支持 mcpServers 和 headers 的客户端示例。替换 YOUR_GATEWAY_KEY 后保存，重新连接并刷新工具列表。不同客户端配置字段可能不同。',
+        'web_search 接受 query、可选 provider 和 limit；generate_image 接受 prompt、可选 model、size、quality、output_format。指定渠道或模型时从 tools/list 的枚举中选择完整 ID。',
+        '只会列出当前 Key 有权限且有可用上游的工具。可先让 Agent「搜索 MCP 官方文档并给出来源链接」，确认成功后再使用收费生图。',
+      ],
+      examples: [['MCP 地址', base + '/mcp'], ['客户端配置示例', JSON.stringify({mcpServers:{gateway:{type:'http',url:base+'/mcp',headers:{Authorization:'Bearer YOUR_GATEWAY_KEY'}}}},null,2)], ['检查工具列表 · 不调用上游',request('mcp',{jsonrpc:'2.0',id:1,method:'tools/list'})]],
+      note: '仅配置 Chat 不会自动启用 MCP。若客户端不支持远程 MCP，可将搜索和生图 REST 接口注册为 HTTP 工具。',
+    },
+    clientkeys: {
+      title: '调用 Key', icon: 'key', route: 'clientkeys',
+      intro: '建议每个 Agent 使用独立调用 Key，方便单独统计、限制和停用。',
+      steps: ['在「调用 Key」中生成密钥，设置用途名称、有效期和额度。额度按请求次数计算，不代表上游余额或 Token 数。', '按需勾选允许的渠道和模型。两项都设置时必须同时满足；未选表示该项不限。只想开放搜索时，不要把两项都留空。', '用该 Key 分别查模型列表或 MCP 工具列表验证权限。密钥泄露时立即停用，生成替代 Key 并更新客户端。'],
+      note: '网关在向上游发送请求前扣除有限额度。即使上游返回错误，本次请求也可能已经计入额度。',
+    },
+    ops: {
+      title: '控制台与排错', icon: 'settings',
+      intro: '先确认请求路径和调用 Key，再按时间与响应头 X-Request-Id 对照日志。',
+      steps: ['总览：查看可用渠道、近期请求和异常，点击渠道查看配置与 Key 状态。', '日志：按请求时间、模型或状态定位错误。对外分享前请遮盖密钥、用户输入、IP 和上游信息。', '统计：查看请求趋势、模型及渠道排行。Token 统计不能代替搜索次数或生图账单。', '模型检测：选择 Chat 模型发起采样，查看指纹分析。检测会消耗上游额度，结果仅作参考。', '设置：复制接口地址、管理网站入口、导出备份。备份包含密钥和统计，必须私密保存；导入前先备份当前配置。'],
+      examples: [['常见问题', '400  检查接口类型、参数和完整模型 ID。\n401  检查 Bearer 格式、Key 状态及有效期；同时核对上游密钥。\n404  检查路径、渠道启停和调用权限。\n429  检查调用额度和上游限流；免 Key 搜索请稍后再试或配置 Key。\n502  检查上游可达性、接口协议和返回格式。\nMCP  HTTP 200 仍需检查 error 或 result.isError。']],
+    },
+  };
+  const active = Object.hasOwn(topics, topic) ? topic : 'start';
+  const doc = topics[active];
+  return html`
+    <${PageHeader} title="使用文档" sub="API 与 Agent 接入" actions=${html`<${CopyButton} text=${base} label="复制 Base URL" variant="" size="sm" />`} />
+    <div class="page-body doc-page">
+      <nav class="row wrap" aria-label="文档目录">
+        ${Object.entries(topics).map(([id, item]) => html`<a key=${id} href=${hrefFor('docs',id)} class=${cx('btn sm', active === id && 'primary')} aria-current=${active === id ? 'page' : undefined}><${Icon} name=${item.icon} />${item.title}</a>`)}
+      </nav>
+      <${Card} title=${doc.title} icon=${doc.icon} actions=${doc.route && html`<${Button} size="xs" iconRight="chevR" onClick=${() => navigate(doc.route)}>打开${ROUTES[doc.route].title}<//>`}>
+        <div class="doc-content">
+          <p>${doc.intro}</p>
+          <ol>${doc.steps.map(step => html`<li key=${step}>${step}</li>`)}</ol>
+          ${doc.examples?.map(([title, text]) => html`<div key=${title}><h4>${title}</h4><${CodeBlock} text=${text} what=${title} /><//>`)}
+          ${doc.note && html`<p class="muted">${doc.note}</p>`}
+          ${active !== 'start' && html`<a href=${hrefFor('docs','start')}>如何设置 GATEWAY_KEY？</a>`}
+        </div>
+      <//>
+    </div>`;
+}
+
 function SettingsPage() {
   const channels = useStore(appStore, s => s.channels);
   const clientKeys = useStore(appStore, s => s.clientKeys);
@@ -4979,7 +5139,7 @@ function SettingsPage() {
               <div class="endpoint-value">${base}</div>
             </button>
             <div class="badges" style="margin:12px 0">
-              ${['/v1/models', '/v1/chat/completions', '/v1/responses', '/v1/messages'].map(p => html`<${Badge} mono sq key=${p}>${p}<//>`)}
+              ${['/v1/models', '/v1/chat/completions', '/v1/responses', '/v1/messages', '/v1/search', '/v1/images/generations', '/v1/mcp'].map(p => html`<${Badge} mono sq key=${p}>${p}<//>`)}
             </div>
             <${CodeBlock} text=${curl} what=" curl 示例" />
           <//>
@@ -5294,8 +5454,9 @@ function Sidebar() {
   useStore(themeStore, s => s.mode);
   const light = resolvedTheme() === 'light';
   const base = apiBaseUrl();
-  const counts = { channels: Object.keys(channels).length, clientkeys: clientKeys.length };
-  const brokenChannels = Object.values(channels).filter(ch => isEnabled(ch) && channelKeyStats(ch).enabled === 0).length;
+  const counts = { clientkeys: clientKeys.length };
+  for (const section of ['channels','search','images']) counts[section] = Object.values(channels).filter(ch => sectionOf(ch) === section || (section === 'images' && ch.models?.some(m => linkedImage(ch,m)))).length;
+  const brokenChannels = Object.values(channels).filter(ch => sectionOf(ch) === 'channels' && isEnabled(ch) && channelKeyStats(ch).enabled === 0).length;
   return html`
     <aside class="sidebar" aria-label="主导航">
       <div class="brand">
@@ -5360,7 +5521,7 @@ function BootScreen({ error, onRetry }) {
 }
 
 function pageTitle(route, channels) {
-  if (route.route === 'channels' && route.arg) return `${channels[route.arg]?.name || route.arg} · 渠道`;
+  if (['channels','images','search'].includes(route.route) && route.arg) return `${channels[route.arg]?.name || route.arg} · 渠道`;
   return ROUTES[route.route]?.title || '控制台';
 }
 
@@ -5409,10 +5570,12 @@ function App() {
 
   let page;
   switch (route.route) {
-    case 'channels': page = route.arg ? html`<${ChannelDetailPage} key=${route.arg} ckey=${route.arg} />` : html`<${ChannelsPage} />`; break;
+    case 'images': case 'search': case 'channels':
+      page = route.arg ? html`<${ChannelDetailPage} section=${sectionOf(channels[route.arg])} key=${route.arg} ckey=${route.arg} />` : html`<${ChannelsPage} key=${route.route} section=${route.route} />`; break;
     case 'clientkeys': page = html`<${ClientKeysPage} />`; break;
     case 'logs': page = html`<${LogsPage} />`; break;
     case 'stats': page = html`<${StatsPage} />`; break;
+    case 'docs': page = html`<${DocsPage} topic=${route.arg} />`; break;
     case 'settings': page = html`<${SettingsPage} />`; break;
     case 'detector': page = html`<${DetectorPage} />`; break;
     default: page = html`<${DashboardPage} />`;

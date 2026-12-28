@@ -12,6 +12,7 @@ import {
   backfillHourlyStatsFromRecentLogs, backfillUsageCacheFromRecentLogs,
   backfillUpstreamKeyUsageFromRecentLogs,
 } from './logger.mjs';
+import { handleTool } from './tools.mjs';
 import { rebuildModelMap } from './config.mjs';
 import { adminAuth, clientAuth } from './auth.mjs';
 import {
@@ -185,8 +186,11 @@ async function handleRequest(req, res) {
     if (!clientAuth(req, res)) return;
   }
 
-  if (url === '/v1/models' && req.method === 'GET') {
-    await handleModels(req, res);
+  if (['/v1/mcp', '/v1/search', '/v1/images/generations'].includes(pathname)) {
+    return handleTool(req, res, pathname, body, requestId);
+  }
+  if (pathname === '/v1/models' && req.method === 'GET') {
+    await handleModels(req, res, new URLSearchParams(url.split('?')[1]).get('type') || 'chat');
   } else if (url === '/v1/chat/completions' && req.method === 'POST') {
     await handleChatCompletions(req, res, body, requestId);
   } else if (url === '/v1/responses' && req.method === 'POST') {

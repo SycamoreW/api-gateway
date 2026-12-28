@@ -43,6 +43,18 @@ sh start.sh
 
 On Termux, `start.sh` will try to open the WebUI automatically. If it does not open, copy the printed `WebUI` address into your browser.
 
+## Using the gateway
+
+Open `/#/docs` in the management console for the Chinese quick start, copyable Bash examples, MCP setup, key permissions, and troubleshooting. Use a generated **client key** for requests; upstream credentials stay in channel settings. Keep the management UI and `/api/` behind a trusted login boundary.
+
+| Console section | List accessible IDs | Call |
+| --- | --- | --- |
+| Chat | `GET /v1/models` | `POST /v1/chat/completions`, `/v1/responses`, `/v1/messages` |
+| Image generation | `GET /v1/models?type=image` | `POST /v1/images/generations` (non-streaming, one image) |
+| Web search | `GET /v1/models?type=search` | `POST /v1/search` (`query`, optional `provider`, `limit` 1–10) |
+
+For agents, configure a Streamable HTTP MCP server at `/v1/mcp` with `Authorization: Bearer <client-key>`. `tools/list` advertises `web_search` and `generate_image` according to channel availability and client permissions. Listing tools does not call upstream providers. Run `node test-tools.mjs` to exercise the APIs using local mock providers only.
+
 ## Features
 
 - OpenAI-compatible `/v1/models` and `/v1/chat/completions`

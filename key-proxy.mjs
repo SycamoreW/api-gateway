@@ -144,7 +144,7 @@ export function applyProxyOptions(options, proxyUrl) {
 
 // Minimal fetch()-like helper that supports HTTP CONNECT proxies. Used by key testing where
 // global fetch() cannot be routed through a per-key proxy.
-export function requestViaProxy(urlStr, { method = 'GET', headers = {}, body, timeoutMs = 1800000, proxyUrl = '' } = {}) {
+export function requestViaProxy(urlStr, { method = 'GET', headers = {}, body, timeoutMs = 1800000, proxyUrl = '', maxBytes = Infinity } = {}) {
   return new Promise((resolve, reject) => {
     const parsed = new URL(urlStr);
     const transport = parsed.protocol === 'https:' ? https : http;
@@ -163,7 +163,12 @@ export function requestViaProxy(urlStr, { method = 'GET', headers = {}, body, ti
     applyProxyOptions(options, proxyUrl);
     const req = transport.request(options, (res) => {
       const chunks = [];
-      res.on('data', (chunk) => chunks.push(chunk));
+      let bytes = 0;
+      res.on('data', chunk => {
+        bytes += chunk.length;
+        if (bytes > maxBytes) return res.destroy(new Error('Response too large'));
+        chunks.push(chunk);
+      });
       res.on('end', () => {
         const text = Buffer.concat(chunks).toString('utf8');
         resolve({
