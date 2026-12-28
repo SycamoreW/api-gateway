@@ -6,14 +6,14 @@ import { selectChannelKey } from './proxy.mjs';
 import { requestViaProxy, resolveKeyProxy } from './key-proxy.mjs';
 import { buildLogContext, logRequest, requestLogOptions, writeGatewayLog, responseLogFields } from './logger.mjs';
 
-const searches = ['search-context', 'search-deepseek', 'search-you', 'search-json'];
+import { isSearch, acceptsNoKey, searchUpstream, searchConfig } from './search.mjs';
 export function capability(ch, model) {
-  if (searches.includes(ch.format)) return 'search';
+  if (isSearch(ch)) return 'search';
   if (ch.format === 'images' || (ch.format !== 'anthropic' && /^(?:\[[^\]]+\])?(?:gpt-image-|dall-e-)/i.test(model))) return 'image';
   return 'chat';
 }
 function keyless(ch) {
-  return ch.format === 'search-context' && !getChannelKeys(ch).length;
+  return isSearch(ch) && acceptsNoKey(ch) && !getChannelKeys(ch).length;
 }
 function catalog(req, kind) {
   return getAccessibleModelEntries(req).flatMap(([id, entry]) => {
@@ -34,13 +34,6 @@ function choose(req, kind, selector) {
   if (matches.length !== 1) fail(400, `Choose one of: ${entries.map(e => e.id).join(', ')}`);
   return matches[0];
 }
-function searchResults(data, limit) {
-  const rows = data?.results?.web ?? data?.results ?? data?.data ?? data;
-  if (!Array.isArray(rows)) fail(502, 'Unrecognized search response');
-  return rows.slice(0, limit).map(r => ({ title: r.title || '', url: r.url || r.link || '',
-    snippet: String(r.snippet || r.snippets?.join(' ') || r.description || r.content || '').slice(0, 3000),
-    ...(r.published_at || r.page_age ? { published_at: r.published_at || r.page_age } : {}) }));
-}
 async function run(req, requestId, kind, args) {
   if (!object(args)) fail(400, 'Expected a JSON object');
   const search = kind === 'search';
@@ -52,29 +45,24 @@ async function run(req, requestId, kind, args) {
   const { ch, channelKey, upstreamModel, id } = choose(req, kind, search ? args.provider ?? args.model : args.model);
   const selected = selectChannelKey(ch, channelKey);
   if (!selected.key && !keyless(ch)) fail(503, 'No available upstream key');
-  const you = ch.format === 'search-you';
-  const path = !search ? '/images/generations' : ch.format === 'search-deepseek' ? '/tools/search' : '/search';
-  const headers = { 'content-type': 'application/json', accept: 'application/json' };
-  if (selected.key) {
-    if (you) headers['X-API-Key'] = selected.key;
-    else headers.authorization = `Bearer ${selected.key}`;
-  }
-  const body = search ? { query: args.query.trim(), [you || ch.format === 'search-deepseek' ? 'count' : 'limit']: limit }
-    : { ...args, model: stripModelPrefix(upstreamModel, channelKey) };
+  const protocol = search ? searchConfig(ch) : null;
+  const path = protocol?.path || '/images/generations';
   const quota = consumeClientQuota(req, id);
   if (!quota.ok) fail(quota.statusCode, quota.message);
   const start = Date.now();
   const ctx = { ...buildLogContext(req, { model: id }), upstreamKeyFingerprint: selected.fingerprint, upstreamKeyIndex: selected.index };
   let statusCode = 200;
   try {
+    if (search) return { provider: id, results: await searchUpstream(ch, selected, args.query.trim(), limit, protocol) };
+    const headers = { 'content-type': 'application/json', accept: 'application/json', authorization: `Bearer ${selected.key}` };
+    const body = { ...args, model: stripModelPrefix(upstreamModel, channelKey) };
     // Never replay a billed generation after a timeout or an ambiguous failure.
     const response = await requestViaProxy(ch.base_url.replace(/\/+$/, '') + path, {
       method: 'POST', headers, body, proxyUrl: resolveKeyProxy(ch, selected.fingerprint, selected.key),
-      timeoutMs: search ? 60000 : 480000, maxBytes: search ? 4194304 : 33554432,
+      timeoutMs: 480000, maxBytes: 33554432,
     });
     if (!response.ok) fail(response.status >= 400 ? response.status : 502, `Upstream ${kind} HTTP ${response.status}`);
     const data = await response.json();
-    if (search) return { provider: id, results: searchResults(data, limit) };
     if (!data?.data?.[0]?.url && !data?.data?.[0]?.b64_json) fail(502, 'Expected OpenAI Images data with url or b64_json');
     return data;
   } catch (error) {

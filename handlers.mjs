@@ -1,3 +1,5 @@
+import { searchPresets, searchConfig, isSearch, searchUpstream, acceptsNoKey } from './search.mjs';
+import { detectorSameOrigin } from './gateway-static.mjs';
 import { capability } from './tools.mjs';
 import crypto from 'node:crypto';
 import {
@@ -940,6 +942,33 @@ async function testUpstreamChannelKey(channelKey, key, options = {}) {
 }
 
 async function handleConfigAPI(req, res, url, body) {
+  if (url === '/api/search/test' && req.method === 'POST') {
+    res.removeHeader('Access-Control-Allow-Origin');
+    res.setHeader('Cache-Control', 'no-store');
+    res.setHeader('Content-Type', 'application/json');
+    if (!detectorSameOrigin(req)) {
+      res.writeHead(403);
+      res.end(JSON.stringify({ ok: false, error: '仅允许管理页面发起测试' }));
+      return true;
+    }
+    const d = JSON.parse(body);
+    try {
+      const key = String(d.key || '').trim();
+      const ch = { format: d.format, base_url: d.base_url, search_protocol: d.search_protocol };
+      const original = config.channels[d.channelKey];
+      const fingerprint = fingerprintKey(key, d.channelKey || '');
+      if (original && getActiveChannelKeys(original).includes(key) && original.base_url === ch.base_url) {
+        ch.proxy_url = resolveKeyProxy(original, fingerprint, key);
+      }
+      const query = String(d.query || '').trim();
+      if (!query || query.length > 500) throw Object.assign(new Error('测试关键词长度应为 1–500'), {status:400});
+      const results = await searchUpstream(ch, { key, fingerprint }, query, 3);
+      res.end(JSON.stringify({ ok: true, results }));
+    } catch (err) {
+      res.end(JSON.stringify({ ok: false, error: err.status ? err.message : '上游连接失败或响应不是 JSON，请检查地址与协议' }));
+    }
+    return true;
+  }
   if (url === '/api/config' && req.method === 'GET') {
     res.writeHead(200, { 'Content-Type': 'application/json' });
     const savedButtons = Array.isArray(config.website_buttons) ? config.website_buttons : [];
@@ -950,6 +979,7 @@ async function handleConfigAPI(req, res, url, body) {
     res.end(JSON.stringify({
       port: config.port,
       admin_key: config.api_key,
+      search_presets: searchPresets,
       channels: config.channels,
       website_buttons: websiteButtons,
       api_keys: getClientKeyDashboardEntries(),
@@ -1304,11 +1334,29 @@ ${normalizedUrl}`;
 
     const existingChannel = config.channels[oldChannelKey] || config.channels[channelKey] || {};
     // Sending neither `key` nor `keys` leaves the channel's key list untouched.
+    const clearSearchKeys = isSearch({format: format || existingChannel.format}) && Array.isArray(keys) && keys.length === 0 && key === '';
     const configuredKeys = normalizeKeyList([
-      key || existingChannel.key || '',
+      key || (clearSearchKeys ? '' : existingChannel.key) || '',
       ...(Array.isArray(keys) ? keys : (key ? [] : getChannelKeys(existingChannel))),
     ]);
+    const targetFormat = format || existingChannel.format;
+    let searchProtocol;
+    if (isSearch({format: targetFormat}) || String(targetFormat || '').startsWith('search-')) {
+      const draft = { format: targetFormat, base_url: base_url || existingChannel.base_url,
+        search_protocol: d.search_protocol ?? (targetFormat === existingChannel.format ? existingChannel.search_protocol : undefined) };
+      try {
+        searchProtocol = searchConfig(draft);
+        if (!configuredKeys.length && !acceptsNoKey(draft)) throw new Error('请填写上游 Key');
+        if (existingChannel.base_url && (new URL(existingChannel.base_url).origin !== new URL(draft.base_url).origin || existingChannel.format !== targetFormat)
+            && configuredKeys.some(k => getChannelKeys(existingChannel).includes(k))) throw new Error('切换地址或服务商时请更换上游 Key');
+      } catch (error) {
+        res.writeHead(400, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ ok: false, error: error.message }));
+        return true;
+      }
+    }
     config.channels[channelKey] = normalizeChannelForSave({
+      ...(searchProtocol ? {search_protocol: searchProtocol} : {}),
       name: name || existingChannel.name || channelKey,
       base_url: base_url || existingChannel.base_url || '',
       key: configuredKeys[0] || '',

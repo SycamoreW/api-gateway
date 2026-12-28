@@ -55,6 +55,10 @@ Open `/#/docs` in the management console for the Chinese quick start, copyable B
 
 For agents, configure a Streamable HTTP MCP server at `/v1/mcp` with `Authorization: Bearer <client-key>`. `tools/list` advertises `web_search` and `generate_image` according to channel availability and client permissions. Listing tools does not call upstream providers. Run `node test-tools.mjs` to exercise the APIs using local mock providers only.
 
+### Search presets and custom protocols
+
+In `/#/search`, select Context.dev, DeepSeek, You.com, Tavily, Exa, Brave, Serper, Bocha, or custom JSON. Advanced settings support GET parameters, POST JSON templates (`{{query}}`, `{{limit}}`), header authentication, and nested result paths. Keep credentials in the upstream key field. The preview sends a real request and may incur charges. Run `node test-search.mjs` for offline protocol tests.
+
 ## Features
 
 - OpenAI-compatible `/v1/models` and `/v1/chat/completions`

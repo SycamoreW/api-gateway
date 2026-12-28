@@ -1029,11 +1029,7 @@ function channelKeyStats(ch = {}) {
 
 const isEnabled = ch => ch?.enabled !== false;
 
-const TOOL_FORMATS = [
-  { value: 'search-context', label: '搜索 · Context.dev', path: '/search', base: 'https://api.context.dev/v1' },
-  { value: 'search-deepseek', label: '搜索 · DeepSeek', path: '/tools/search', base: 'https://api.deepseek.com/v1' },
-  { value: 'search-you', label: '搜索 · You.com', path: '/search', base: 'https://ydc-index.io/v1' },
-  { value: 'search-json', label: '搜索 · 通用 JSON', path: '/search' },
+let TOOL_FORMATS = [
   { value: 'images', label: '图片生成', path: '/images/generations' },
 ];
 function formatLabel(format = '') {
@@ -2342,6 +2338,7 @@ async function loadConfig() {
   const seq = ++configSeq;
   const d = await api.get('/api/config');
   if (seq !== configSeq) return; // 有更新的请求已发出，丢弃过期结果
+  TOOL_FORMATS = [...(d.search_presets || []), ...TOOL_FORMATS.filter(t => t.value === 'images')];
   appStore.set({
     channels: isObj(d.channels) ? d.channels : {},
     websiteButtons: Array.isArray(d.website_buttons) ? d.website_buttons : [],
@@ -2745,7 +2742,7 @@ function FeedItem({ e }) {
 
 function channelHealthState(ch, agg) {
   if (!isEnabled(ch)) return { state: 'off', text: '已停用' };
-  if (!agg.total && ch.format === 'search-context') return { state: 'on', text: '免 Key 搜索' };
+  if (!agg.total && (ch.format === 'search-context' || ch.search_protocol?.auth === 'none')) return { state: 'on', text: '免 Key 搜索' };
   if (!agg.total || !agg.enabled) return { state: 'err', text: '没有可用 Key' };
   if (agg.disabled) return { state: 'warn', text: `${agg.disabled} 个 Key 已禁用` };
   return { state: 'on', text: '运行中' };
@@ -3161,7 +3158,7 @@ function ChannelDetailPage({ ckey, section }) {
             <dl class="kv">
               <dt>渠道 key</dt><dd><span class="mono">${ckey}</span> <${CopyButton} text=${ckey} what="渠道 key" /></dd>
               <dt>模型前缀</dt><dd>${prefix ? html`<span class="mono">[${prefix}]</span>` : html`<span class="faint">（无前缀）</span>`}</dd>
-              <dt>接口格式</dt><dd>${formatLabel(ch.format)} <span class="faint mono small">${formatEndpoint(ch.format, ch.endpoint_suffix)}</span></dd>
+              <dt>接口格式</dt><dd>${formatLabel(ch.format)} <span class="faint mono small">${ch.search_protocol?.path || formatEndpoint(ch.format, ch.endpoint_suffix)}</span></dd>
               ${ch.website ? html`<dt>官网</dt><dd>${isHttpUrl(ch.website) ? html`<a href=${safeHref(ch.website)} target="_blank" rel="noopener">${ch.website} ↗</a>` : ch.website}</dd>` : null}
             </dl>
           </div>
@@ -3641,6 +3638,56 @@ function ModelTagEditor({ models, onChange, display, invalid, placeholder }) {
     </div>`;
 }
 
+function SearchProtocol({ value: p, onChange, preset, endpoint, test }) {
+  const [query, setQuery] = useState('OpenAI');
+  const [result, setResult] = useState(null);
+  const [busy, setBusy] = useState(false);
+  const field = (key, label, options, hint) => {
+    const change = e => { setResult(null); onChange({...p,[key]:e.currentTarget.value}); };
+    return html`<${Field} label=${label} hint=${hint}>
+      ${options ? html`<select class="select" value=${p[key]} onChange=${change}>
+        ${options.map(([v,l]) => html`<option key=${v} value=${v}>${l}</option>`)}
+      </select>` : html`<input class="input mono" value=${p[key]} onInput=${change} spellcheck="false" />`}
+    <//>`;
+  };
+  const run = async () => {
+    setBusy(true); setResult(null);
+    try { setResult(await test(query)); } catch (err) { setResult({error:err.message}); }
+    finally { setBusy(false); }
+  };
+  return html`<div class="section">
+    <div class="section-title"><${Icon} name="sliders" />请求与结果映射
+      <span class="spacer"></span><${Button} size="xs" onClick=${() => { setResult(null); onChange({...preset.protocol}); }}>恢复预设<//>
+    </div>
+    <div class="mono small muted" style="overflow-wrap:anywhere">${p.method} ${endpoint} · ${p.auth === 'header' ? p.header : p.auth === 'none' ? '无鉴权' : 'Bearer'}</div>
+    <details style="margin-top:12px" open=${preset.value === 'search-json'}>
+      <summary style="cursor:pointer">高级配置</summary>
+      <div class="form-grid" style="margin-top:12px">
+        ${field('method','请求方式',[['POST','POST · JSON'],['GET','GET · URL 参数']])}
+        ${field('path','请求路径',null,'相对 API 地址，以 / 开头')}
+        ${field('auth','鉴权方式',[['bearer','Authorization: Bearer'],['header','自定义 Header'],['none','不发送 Key']])}
+        ${p.auth === 'header' && field('header','鉴权 Header 名称',null,'值由上游 Key 自动填入')}
+        ${!p.template.trim() && field('query','关键词字段')}
+        ${!p.template.trim() && field('limit','数量字段',null,'留空则不发送数量')}
+        <${Field} span2 label="请求模板（可选）" hint="填写后替代关键词与数量字段。使用双引号包裹 {{query}} 和 {{limit}}，后者单独使用时传整数。GET 仅支持单层对象。不要在此填写密钥。">
+          <textarea class="textarea mono" rows="4" spellcheck="false" placeholder='{"q":"{{query}}","num":"{{limit}}","language":"zh-CN"}' value=${p.template} onInput=${e => { setResult(null); onChange({...p,template:e.currentTarget.value}); }}></textarea>
+        <//>
+        ${field('results','结果数组路径',null,'例如 data.items；根数组留空')}
+        ${field('title','标题字段')}${field('url','链接字段')}${field('snippet','摘要字段')}${field('date','发布日期字段（可选）')}
+      </div>
+    </details>
+    <div class="row wrap" style="margin-top:14px">
+      <input class="input" style="flex:1;min-width:120px" placeholder="输入测试关键词" maxLength="500" value=${query} onInput=${e => {setQuery(e.currentTarget.value);setResult(null);}} />
+      <${Button} size="sm" icon="search" disabled=${!query.trim()} loading=${busy} onClick=${run}>测试搜索<//>
+    </div>
+    <p class="field-hint">测试使用当前表单与首个可用 Key，真实请求上游，最多显示 3 条，可能计费。不会自动保存。</p>
+    ${result?.error && html`<div class="field-error">${result.error}</div>`}
+    ${result?.results && html`<div class="col" style="gap:10px;overflow-wrap:anywhere"><b>测试成功 · ${result.results.length} 条结果</b>
+      ${result.results.map(r => html`<div><b>${r.title}</b><div class="small mono muted">${r.url}</div><p class="small">${r.snippet.slice(0,300)}</p></div>`)}
+    </div>`}
+  </div>`;
+}
+
 function ChannelEditor({ editKey = '', section, close, requestClose, setGuard }) {
   const isNew = !editKey;
   const channels = appStore.get().channels;
@@ -3649,6 +3696,7 @@ function ChannelEditor({ editKey = '', section, close, requestClose, setGuard })
   const knownFormat = TOOL_FORMATS.some(t => t.value === orig.format) || !orig.format || orig.format === 'openai' || orig.format === 'anthropic';
 
   const initial = useMemo(() => ({
+    protocol: section === 'search' ? { ...TOOL_FORMATS.find(t => t.value === (orig.format || 'search-context'))?.protocol, ...orig.search_protocol } : null,
     name: orig.name || '',
     prefix: origPrefix,
     url: orig.base_url || (section === 'search' ? TOOL_FORMATS[0].base : ''),
@@ -3703,8 +3751,18 @@ function ChannelEditor({ editKey = '', section, close, requestClose, setGuard })
   const removedKeys = isNew ? [] : origKeys.filter(k => !newKeys.includes(k));
   const keysChanged = !isNew && newKeys.join('\n') !== origKeys.join('\n');
   const customSuffix = f.format === 'custom' ? normalizeSuffix(f.suffix) : '';
-  const endpoint = f.url.trim() ? `${f.url.trim().replace(/\/+$/, '')}${formatEndpoint(f.format, customSuffix)}` : '';
+  const endpoint = f.url.trim() ? `${f.url.trim().replace(/\/+$/, '')}${search ? f.protocol.path : formatEndpoint(f.format, customSuffix)}` : '';
 
+  const switched = search && !isNew && (f.format !== orig.format || (URL.canParse(f.url) && URL.canParse(orig.base_url) && new URL(f.url).origin !== new URL(orig.base_url).origin));
+  const keyOptional = search && (f.protocol.auth === 'none' || (f.format === 'search-context' && f.protocol.auth === 'bearer'));
+  const testSearch = async query => {
+    if (!isHttpUrl(f.url)) throw new Error('请先填写 API 地址');
+    const active = new Set(activeKeysOf(orig));
+    const key = newKeys.find(k => active.has(k) || !origKeySet.has(k)) || '';
+    if (switched && origKeySet.has(key)) throw new Error('更换上游地址或服务商后，请先更换 Key');
+    if ((!keyOptional || newKeys.length) && !key) throw new Error('请先填写可用的上游 Key');
+    return api.post('/api/search/test', { query, channelKey: editKey, base_url: f.url.trim(), format: f.format, search_protocol: f.protocol, key });
+  };
   const validate = () => {
     const e = {};
     if (!f.name.trim()) e.name = '请填写渠道名称';
@@ -3713,8 +3771,8 @@ function ChannelEditor({ editKey = '', section, close, requestClose, setGuard })
     if (!f.url.trim()) e.url = '请填写 API 地址';
     else if (!isHttpUrl(f.url)) e.url = 'API 地址需以 http:// 或 https:// 开头';
     if (f.website.trim() && !/^https?:\/\//i.test(f.website.trim())) e.website = '官网地址需以 http:// 或 https:// 开头';
-    if (!isNew && search && f.format !== orig.format && origKeys.length && !keysChanged) e.keysText = '切换服务商时请更换对应的 Key';
-    if (!newKeys.length && !(f.format === 'search-context' && !origKeys.length)) e.keysText = isNew ? '新渠道至少需要一个上游 Key' : '至少保留一个上游 Key';
+    if (switched && newKeys.some(k => origKeySet.has(k))) e.keysText = '切换服务商时请更换对应的 Key';
+    if (!newKeys.length && !keyOptional) e.keysText = isNew ? '新渠道至少需要一个上游 Key' : '至少保留一个上游 Key';
     if (!finalModels.length && !(section === 'channels' && sectionModels(orig,'images').length)) e.models = '至少需要一个模型';
     if (f.format === 'anthropic' && f.thinking === 'enabled' && !(Number(f.budget) > 0)) e.budget = '请填写正整数';
     if (f.format === 'custom') {
@@ -3772,6 +3830,9 @@ function ChannelEditor({ editKey = '', section, close, requestClose, setGuard })
         const freshKeys = channelKeysOf(fresh);
         // 改过 Key 就以文本框为准，同时保留打开编辑器之后别处新导入的 Key。
         keys = keysChanged ? uniq([...newKeys, ...freshKeys.filter(k => !origKeySet.has(k))]) : freshKeys;
+        if (search && keyOptional && !keys.length && freshKeys.length) {
+          if (!await confirmDialog({title:'移除全部上游 Key？', message:'保存后此搜索渠道将不再保留原有密钥。', danger:true})) return;
+        }
       }
       const fmt = f.format === 'custom' ? '' : f.format;
       const origFormat = orig.format || '';
@@ -3783,6 +3844,7 @@ function ChannelEditor({ editKey = '', section, close, requestClose, setGuard })
         base_url: f.url.trim(),
         key: keys[0] || '',
         keys,
+        ...(search ? {search_protocol:f.protocol} : {}),
         models: uniq([...finalModels, ...sharedImages]),
         model_prefix: prefix,
         website: f.website.trim(),
@@ -3858,14 +3920,22 @@ function ChannelEditor({ editKey = '', section, close, requestClose, setGuard })
       </div>
 
       <div class="section">
-        <div class="section-title"><${Icon} name="code" />接口格式</div>
+        <div class="section-title"><${Icon} name="code" />${search ? '服务商预设' : '接口格式'}</div>
         <div class="format-options">
           ${formatOptions.map(o => html`
-            <button type="button" key=${o.value} class=${cx('format-opt', f.format === o.value && 'active')} onClick=${() => { set('format', o.value); if ((isNew || search) && (!f.url.trim() || TOOL_FORMATS.some(t => t.base === f.url))) set('url', o.base || ''); }}>
+            <button type="button" key=${o.value} class=${cx('format-opt', f.format === o.value && 'active')} onClick=${() => {
+              if (o.value === f.format) return;
+              set('format', o.value);
+              if (search) {
+                set('protocol', {...o.protocol});
+                set('url', o.base || '');
+                set('keysText', '');
+              }
+            }}>
               <b>${o.label}</b><span>${o.value === 'custom' && customSuffix ? customSuffix : o.path}</span>
             </button>`)}
         </div>
-        ${search ? html`<p class="small muted">无需探测模型。调用 /v1/search 或 MCP web_search，provider 为 ${finalModels[0]}。${f.format === 'search-context' ? '可留空 Key 使用限额免费搜索。' : ''}${f.format === 'search-json' ? '上游需支持 Bearer + POST {query, limit}，返回 results 数组。' : ''}</p>` : html`<p class="small muted">${section === 'images' ? '调用 /v1/images/generations 或 MCP generate_image。只添加上游支持生图的模型。' : '自动将 gpt-image-* 和 dall-e-* 分到图片生成板块。'}</p>`}
+        ${search ? html`<p class="small muted">无需探测模型。调用 /v1/search 或 MCP web_search，provider 为 ${finalModels[0]}。${f.format === 'search-context' ? '可留空 Key 使用限额免费搜索。' : ''}更换预设会重置协议并清空表单中的 Key。</p>` : html`<p class="small muted">${section === 'images' ? '调用 /v1/images/generations 或 MCP generate_image。只添加上游支持生图的模型。' : '自动将 gpt-image-* 和 dall-e-* 分到图片生成板块。'}</p>`}
         ${f.format === 'anthropic' ? html`
           <div class="sub-panel">
             <div class="form-grid">
@@ -3906,7 +3976,7 @@ function ChannelEditor({ editKey = '', section, close, requestClose, setGuard })
         <div class="section-title"><${Icon} name="key" />上游 Key
           ${isNew ? html`<span class="section-note">已识别 ${newKeys.length} 个</span>` : html`<span class="section-note">${keysChanged ? `保存后新增 ${addedKeys.length} 个、移除 ${removedKeys.length} 个` : `${origKeyStats.enabled} 可用 / ${origKeyStats.total} 个`}</span>`}
         </div>
-        <${Field} error=${errors.keysText} hint=${isNew
+        <${Field} error=${errors.keysText} hint=${search ? '每行一个 Key。先选择预设再填写；测试搜索会使用首个可用 Key。' : isNew
           ? '每行一个，也可用逗号分隔，自动去重。保存后可在「Key 管理」里继续导入、测试、禁用。'
           : '每行一个，可直接修改、增删，自动去重。测试、禁用仍在渠道详情的「Key 管理」中操作。'}>
           <textarea class=${cx('textarea mono', errors.keysText && 'invalid')} rows=${isNew ? 4 : Math.min(10, Math.max(4, newKeys.length + 1))} value=${f.keysText}
@@ -3914,6 +3984,7 @@ function ChannelEditor({ editKey = '', section, close, requestClose, setGuard })
         <//>
       </div>
 
+      ${search && html`<${SearchProtocol} key=${f.format} value=${f.protocol} onChange=${v => set('protocol',v)} preset=${formatOptions.find(o => o.value === f.format)} endpoint=${endpoint} test=${testSearch} />`}
       <div class="section" style=${search ? "display:none" : ""}>
         <div class="section-title"><${Icon} name="cpu" />模型<span class="req danger-text">*</span>
           <span class="section-note">${prefix ? `保存为 [${prefix}]模型名` : '不加前缀'}</span>
@@ -5055,8 +5126,10 @@ function DocsPage({ topic }) {
       title: '联网搜索', icon: 'search', route: 'search',
       intro: '搜索渠道不依赖上游模型列表。Agent 可以选不同服务商，调用时使用相同的 query 和 limit。',
       steps: [
-        '点「添加搜索渠道」，选择 Context.dev、DeepSeek、You.com 或通用 JSON。核对自动填写的上游地址，设置搜索标识并填写对应服务商的 Key。',
-        'Context.dev 支持留空 Key 进行限额搜索。DeepSeek 和 You.com 需要自己的上游 Key。通用 JSON 要求 Bearer 鉴权、POST /search、请求体含 query 和 limit，返回 results 数组。',
+        '点「添加搜索渠道」，选择 Context.dev、DeepSeek、You.com、Tavily、Exa、Brave、Serper、Bocha 或自定义 JSON。核对 API 地址和搜索标识，再填该服务的 Key。Context.dev 可免 Key 限额试用。',
+        '展开「高级配置」修改 GET / POST、相对路径、鉴权与参数。Bearer 自动加前缀；自定义 Header 直接发送 Key。不要把密钥放进地址或模板。',
+        '请求模板非空时替代关键词和数量字段。例如 {"q":"{{query}}","num":"{{limit}}","language":"zh-CN"}。GET 会编码成查询参数，POST 发送 JSON。',
+        '结果路径指向数组，例如 data.items；根数组留空。标题、链接、摘要和日期相对每条结果填写，例如 page.url。点「测试搜索」查看最多 3 条，再保存。测试会真实调用上游。',
         '查询搜索渠道列表。REST 的 provider 可用完整 ID 或渠道标识；省略时选择第一个有权限且可用的渠道。limit 为 1–10 的整数，默认 5。',
       ],
       examples: [['查搜索渠道', request('models?type=search')], ['搜索 · 使用默认渠道', request('search',{query:'MCP 官方协议文档',limit:3})], ['指定渠道 · 请替换 provider', request('search',{provider:'[demo]web',query:'JavaScript Array.map',limit:2})]],
